@@ -2,6 +2,7 @@
 namespace MediaWiki\Extension\TranslationQA\Tests\Fixtures\Transport;
 
 use MediaWiki\Extension\TranslationQA\Scheduling\BatchDispatcher;
+use MediaWiki\Extension\TranslationQA\Scheduling\BatchRecovery;
 use MediaWiki\Extension\TranslationQA\Scheduling\BatchScheduler;
 use MediaWiki\Extension\TranslationQA\Scheduling\GatewayClient;
 use MediaWiki\Extension\TranslationQA\Storage\RequestStore;
@@ -16,6 +17,10 @@ class Exchange extends Maintenance {
 		$this->addOption( 'export', 'Export one synthetic screening envelope.' );
 		$this->addOption( 'import', 'Import one synthetic screening response from stdin.' );
 		$this->addOption( 'simulate', 'Run one dispatcher tick against a test Unix socket.', false, true );
+		$this->addOption( 'recover', 'show, attach, confirmed-unsent, fail-pending or confirmed-deleted', false, true );
+		$this->addOption( 'expect', 'Token from --recover show', false, true );
+		$this->addOption( 'batch', 'Verified provider batch ID for attach', false, true );
+		$this->addOption( 'ids', 'Comma-separated remote IDs in original order for attach', false, true );
 		$this->requireExtension( 'TranslationQA' );
 	}
 
@@ -26,7 +31,8 @@ class Exchange extends Maintenance {
 		$export = $this->hasOption( 'export' );
 		$import = $this->hasOption( 'import' );
 		$simulate = $this->hasOption( 'simulate' );
-		if ( (int)$export + (int)$import + (int)$simulate !== 1 ) {
+		$recover = $this->hasOption( 'recover' );
+		if ( (int)$export + (int)$import + (int)$simulate + (int)$recover !== 1 ) {
 			return false;
 		}
 
@@ -35,6 +41,26 @@ class Exchange extends Maintenance {
 		$db = $this->getPrimaryDB();
 		$now = time();
 		$scans = new ScanStore( $db );
+		$lock = 'TranslationQA:fixture:' . sha1( $db->getDomainID() );
+		if ( $recover ) {
+			if ( !$db->lock( $lock, __METHOD__, 0 ) ) {
+				return false;
+			}
+			try {
+				$scan = $db->newSelectQueryBuilder()->select( 'tqs_id' )->from( 'tqa_scan' )
+					->where( [ 'tqs_mode' => 'fixture' ] )->caller( __METHOD__ )->fetchField();
+				$result = ( new BatchRecovery( $db ) )->run(
+					(int)$scan, $now, $this->getOption( 'recover' ), $this->getOption( 'expect', '' ),
+					$this->getOption( 'batch', '' ),
+					$this->hasOption( 'ids' ) ? explode( ',', $this->getOption( 'ids' ) ) : []
+				);
+				$this->commitTransactionRound( __METHOD__ );
+				$this->output( json_encode( $result, JSON_THROW_ON_ERROR ) . "\n" );
+				return $result['status'] !== 'refused';
+			} finally {
+				$db->unlock( $lock, __METHOD__ );
+			}
+		}
 		$scan = $scans->start( $now - 300, 'fixture' );
 		$scheduler = new BatchScheduler( new RequestStore( $db ), $wiki, $wiki );
 
@@ -50,7 +76,6 @@ class Exchange extends Maintenance {
 		}
 
 		if ( $simulate ) {
-			$lock = 'TranslationQA:fixture:' . sha1( $db->getDomainID() );
 			if ( !$db->lock( $lock, __METHOD__, 0 ) ) {
 				return false;
 			}

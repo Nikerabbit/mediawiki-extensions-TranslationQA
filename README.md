@@ -267,6 +267,34 @@ commits reservations before handing off requests. If the batch ID cannot
 be recorded, the next tick stops for inspection. Polling and cleanup can
 continue with an exhausted budget.
 
+### Recover an interrupted simulation
+
+Use the disposable fixture database with the simulator paused. Recovery
+shares the dispatcher lock, reads only the fixture scan and never contacts
+a provider. Inspect the current receipt first.
+
+```sh
+export TQA_SYNTHETIC=1
+exchange=./extensions/TranslationQA/tests/fixtures/transport/Exchange.php
+php maintenance/run.php "$exchange" --recover show
+```
+
+The result gives the next operation, number of requests and a token tied to
+the current receipt. No token means there is no single recoverable batch.
+For a change, supply the returned token with `--expect`. Reinspect after
+each change. A stale token or incompatible action is refused.
+
+| Action | Use only when |
+| --- | --- |
+| `--recover attach --batch BATCH --ids ID1,ID2` | A submission was accepted but the acknowledgement was lost. Verify the batch independently and supply its exact ordered request IDs. The next tick polls that batch. |
+| `--recover confirmed-unsent` | You verified that the provider never accepted the unacknowledged submission. The next tick can submit fresh requests. A timeout alone is insufficient evidence. |
+| `--recover fail-pending` | Outstanding results cannot be recovered. Mark pending requests as provider failures without resubmitting. Preserve imported decisions. A known batch still needs cleanup. |
+| `--recover confirmed-deleted` | Cleanup is pending and you independently verified deletion in the correct workspace. Clear the local receipt only. |
+
+If acceptance is uncertain, leave the reservation in place while investigating.
+If you abandon a submission without a receipt, check separately for any remote
+artifacts requiring deletion. These controls are synthetic-only.
+
 ## Offline OpenRouter batch protocol
 
 `transport/batch.py` maps up to 50 screening envelopes to one inline

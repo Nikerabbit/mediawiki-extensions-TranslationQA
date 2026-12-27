@@ -15,6 +15,7 @@ use MediaWiki\Extension\TranslationQA\Domain\Stage;
 use MediaWiki\Extension\TranslationQA\Evaluation\ModelRequest;
 use MediaWiki\Extension\TranslationQA\Evaluation\ModelResponse;
 use MediaWiki\Extension\TranslationQA\Scheduling\BatchDispatcher;
+use MediaWiki\Extension\TranslationQA\Scheduling\BatchRecovery;
 use MediaWiki\Extension\TranslationQA\Scheduling\BatchScheduler;
 use MediaWiki\Extension\TranslationQA\Scheduling\GatewayClient;
 use MediaWiki\Extension\TranslationQA\Storage\BatchReceipt;
@@ -25,6 +26,7 @@ use MediaWikiIntegrationTestCase;
 
 /**
  * @covers \MediaWiki\Extension\TranslationQA\Scheduling\BatchDispatcher
+ * @covers \MediaWiki\Extension\TranslationQA\Scheduling\BatchRecovery
  * @covers \MediaWiki\Extension\TranslationQA\Storage\BatchReceipt
  * @covers \MediaWiki\Extension\TranslationQA\Scheduling\BatchScheduler
  * @covers \MediaWiki\Extension\TranslationQA\Storage\RequestStore
@@ -132,6 +134,42 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 		$this->assertTrue( $receipt->acknowledge( 'batch_123', $attempts[2] ) );
 		$this->assertFalse( $receipt->releaseUnsent( $attempts[2] ) );
 		$this->assertSame( 'poll', $receipt->resume()['action'] );
+	}
+
+	public function testReconcileOnlyTheInspectedReservation(): void {
+		$scheduler = $this->queue( 4, 'fixture' );
+		$recovery = new BatchRecovery( $this->getDb() );
+		$run = fn ( ...$args ) => $recovery->run( $this->scan, self::NOW, ...$args );
+		$this->assertSame( 'idle', $run( 'show' )['status'] );
+		$scheduler->reserveScreening( $this->scan, self::NOW, 2, 4 );
+		$first = $run( 'show' );
+		$this->assertSame( 'inspect', $first['status'] );
+		$this->assertSame( 2, $first['requests'] );
+		$this->assertSame( 'refused', $run( 'confirmed-unsent' )['status'] );
+		$this->assertSame( 'idle', $run( 'confirmed-unsent', $first['token'] )['next'] );
+		$reply = $this->send( $scheduler );
+		$second = $this->send( $scheduler );
+		$ids = [ json_decode( $reply )->id, json_decode( $second )->id ];
+		$token = $run( 'show' )['token'];
+		$this->assertSame( 'refused', $run( 'confirmed-unsent', $first['token'] )['status'] );
+		$this->assertSame( 'refused', $run( 'attach', $token, 'batch_123', array_reverse( $ids ) )['status'] );
+		$this->assertSame( 'poll', $run( 'attach', $token, 'batch_123', $ids )['next'] );
+		$this->assertSame( 'refused', $run( 'fail-pending', $token )['status'] );
+		$this->assertSame( 'valid', $scheduler->importScreening( $this->scan, self::NOW, $reply ) );
+		$token = $run( 'show' )['token'];
+		$this->assertSame( 'refused', $run( 'confirmed-deleted', $token )['status'] );
+		$this->assertSame( 'refused', $run( 'confirmed-unsent', $token )['status'] );
+		$this->assertSame( 'cleanup', $run( 'fail-pending', $token )['next'] );
+		$this->assertSame( [ 'valid', 'provider-failure' ], $this->values( 'tqa_request', 'tqr_state', 'tqr_id' ) );
+		$this->assertCount( 2, $this->values( 'tqa_decision', 'tqd_verdict', 'tqd_member' ) );
+		$this->assertSame( 'idle', $run( 'confirmed-deleted', $run( 'show' )['token'] )['next'] );
+		$this->assertSame( 'ignored', $scheduler->importScreening( $this->scan, self::NOW, $second ) );
+	}
+
+	public function testRecoveryRejectsDryRun(): void {
+		$this->queue( 2 );
+		$recovery = new BatchRecovery( $this->getDb() );
+		$this->assertSame( [ 'status' => 'refused' ], $recovery->run( $this->scan, self::NOW, 'show' ) );
 	}
 
 	public function testDispatchLostAcknowledgementStopsSubmission(): void {
