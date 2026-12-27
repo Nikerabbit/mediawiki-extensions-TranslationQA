@@ -19,7 +19,7 @@ function groupLookup( input ) {
 	const selected = ref( null );
 	const search = mw.util.debounce( () => {
 		const query = searchText.value.trim();
-		if ( !query ) {
+		if ( !query || query === selected.value ) {
 			return;
 		}
 		api.get( {
@@ -27,10 +27,10 @@ function groupLookup( input ) {
 			entitytype: 'groups',
 			query,
 			formatversion: 2
-		} ).then( ( data ) => {
-			if ( query === searchText.value.trim() ) {
+		} ).then( ( data ) => data.translationentitysearch.groups, () => [] ).then( ( groups ) => {
+			if ( query === searchText.value.trim() && query !== selected.value ) {
 				// Display and submit the group ID even when searching by label.
-				items.value = data.translationentitysearch.groups.map( ( item ) => ( {
+				items.value = groups.map( ( item ) => ( {
 					value: item.group, label: item.group, description: item.label
 				} ) );
 			}
@@ -50,8 +50,12 @@ function groupLookup( input ) {
 			},
 			'onUpdate:inputValue': ( text ) => {
 				searchText.value = text;
-				items.value = [];
-				search();
+				// Codex treats the first menu update as the completed search.
+				if ( !text.trim() ) {
+					items.value = [];
+				} else {
+					search();
+				}
 			}
 		} )
 	} );
