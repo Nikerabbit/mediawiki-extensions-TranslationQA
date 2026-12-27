@@ -1,0 +1,29 @@
+{
+	"name": "TranslationQA",
+	"type": "other",
+	"author": "Niklas Laxström",
+	"url": "https://github.com/Nikerabbit/mediawiki-extensions-TranslationQA",
+	"descriptionmsg": "translationqa-desc",
+	"license-name": "GPL-2.0-or-later",
+	"requires": {
+		"MediaWiki": ">= 1.48.0-alpha",
+		"platform": {
+			"php": ">= 8.4.0"
+		},
+		"extensions": {
+			"Translate": "*"
+		}
+	},
+	"MessagesDirs": {
+		"TranslationQA": [
+			"i18n"
+		]
+	},
+	"AutoloadNamespaces": {
+		"MediaWiki\\Extension\\TranslationQA\\": "src/"
+	},
+	"TestAutoloadNamespaces": {
+		"MediaWiki\\Extension\\TranslationQA\\Tests\\Fixtures\\": "tests/phpunit/fixtures/"
+	},
+	"manifest_version": 2
+}
