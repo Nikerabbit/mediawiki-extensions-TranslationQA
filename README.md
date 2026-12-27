@@ -76,6 +76,39 @@ escaping. Leave that item for the next request. Skip and count an item that
 cannot fit alone. A partial queue can wait indefinitely. Recheck eligibility
 before dispatch.
 
+## Operational reporting
+
+The report's `operational` section gives snapshot aggregates per stage.
+`pending` includes both `due` and `deferred` items. `oldestDueSeconds` is
+the age of the oldest due timestamp, or null when none is due. Request
+outcomes count each request once. A restriction overrides its stored outcome.
+Unknown outcomes are combined as `other`. The legacy `oldestReadySeconds`
+includes future deadlines. Use `oldestDueSeconds` for due work.
+Outstanding age covers unrestricted awaiting requests from reservation.
+Request fill is measured in items per request, including requests with no
+members. `currentBatch` counts requests with the one currently known provider
+batch ID out of 50, including terminal and restricted requests pending cleanup.
+It is null when no batch is known, after cleanup, or if multiple batch IDs
+are present. Historical batch counts are unavailable.
+
+`localObservedElapsedSeconds` measures reservation to the last decision,
+including time waiting for the local worker. It selects at most the 500 most
+recent valid, correlated, unrestricted requests with members per stage,
+counting each complete request once. Incomplete requests and negative elapsed
+times are excluded after selection, so fewer than 500 samples may contribute.
+Mean and maximum are null without samples. These database snapshots may change
+during a report or lag on a replica.
+
+For synthetic fixture scans only, with dry-run enabled and the fixture gate set, run
+
+```sh
+TQA_SYNTHETIC=1 php maintenance/run.php TranslationQA:Report --fixture
+```
+
+Fixture output contains only the operational aggregates. `--groups` does not
+add group details to it. The ordinary dry-run output and its optional group
+breakdown remain available without `--fixture`.
+
 ## Comparing documentation
 
 Run `php maintenance/run.php TranslationQA:Compare --limit 250` to recheck
@@ -193,9 +226,9 @@ done
   input fingerprints. Dry runs use the model label `dry-run` and stop after
   grouping. Synthetic tests use `fixture` and exercise decisions at both stages.
 
-  The report shows observed counts, mean items per request and oldest ready
-  age in seconds. Pricing, model selection and any projected confirmation
-  volume remain outside the extension.
+  The report shows observed counts, request fill and queue ages. Pricing,
+  model selection and any projected confirmation volume remain outside the
+  extension.
 - **E — Integration** connects the worker and report commands to these
   services. Integration tests exercise tagged synthetic edits, supersession,
   a partial queue, restart, replay and recovery from a discovery failure.
