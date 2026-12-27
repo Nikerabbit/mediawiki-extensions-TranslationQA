@@ -1,6 +1,7 @@
 <?php
 
 use MediaWiki\Extension\Translate\Services as TranslateServices;
+use MediaWiki\Extension\TranslationQA\Context\ContextBuilder;
 use MediaWiki\Extension\TranslationQA\Discovery\TranslationReader;
 use MediaWiki\Extension\TranslationQA\Settings;
 use MediaWiki\MediaWikiServices;
@@ -15,4 +16,15 @@ return [
 		$services->getUserFactory(),
 		TranslateServices::getInstance()->getConfigHelper(),
 	),
+	'TranslationQA.Context' => static function ( MediaWikiServices $services ): ContextBuilder {
+		$config = $services->getMainConfig();
+		return new ContextBuilder(
+			$services->getPageStore(),
+			$services->getRevisionLookup(),
+			$services->getUserFactory(),
+			$services->getParserFactory(),
+			TranslateServices::getInstance()->getRevTagStore(),
+			$config->get( 'TranslateDocumentationLanguageCode' ),
+		);
+	},
 ];

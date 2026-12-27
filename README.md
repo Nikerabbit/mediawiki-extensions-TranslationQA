@@ -4,10 +4,10 @@ TranslationQA is an optional MediaWiki extension for identifying clear semantic
 or functional errors in software translations. It prioritizes precision and
 keeps source defects separate from translation findings.
 
-**Foundation only.** The current version installs the schema and provides
-configuration, CLI entry points and synthetic tests. It does not scan edits,
-send data to models, change translations or contact contributors. There is
-no production provider or user interface.
+**Offline development.** The extension provides discovery and context services,
+a storage schema and CLI entry points. The worker does not yet run the services.
+There is no production provider or user interface. The extension sends no data
+to models, changes no translations and contacts no contributors.
 
 ## Installation for development
 
@@ -79,16 +79,28 @@ done
 
 ## Component boundaries and remaining work
 
-- **B — Discovery** implements `Domain/RevisionDiscovery` in `src/Discovery/`.
-  Open a fixed window with `ScanWindow::settled()`. Pass each examined row
-  to `ScanPage` as a candidate or an excluded cursor. Check visibility of all
-  original request dependencies, including neighboring items, on use.
-  Require an exact revision source tag and recheck
-  the latest revision even when a subsequent edit has no tag.
-- **C — Context** implements `Domain/ContextBuilder` in `src/Context/`.
-  Return `PreparedContext` with public revision dependencies or an
-  `Exclusion` with a reason code. Only `ModelInput` fields and request-local IDs enter a request.
-  Omit unsafe documentation. Skip oversized translations instead of truncating.
+- **B — Discovery** is available as `TranslationQA.Discovery`. It scans settled
+  revisions, requires an exact source revision tag and rechecks the latest
+  revision even when a subsequent edit has no tag. It also checks the
+  visibility of original request dependencies, including neighboring items.
+- **C — Context** is available as `TranslationQA.Context`. Its `prepare()` method
+  returns a `PreparedContext` or an `Exclusion` with a reason code. It reads
+  current public main-slot text and preserves both source and translation
+  exactly, excluding either over 4,096 bytes. Revision IDs, omission codes
+  and fingerprints stay local. Only `ModelInput` fields and request-local
+  IDs enter a request.
+
+  When Translate documentation is enabled, the service parses wikitext without
+  invoking parser functions or arbitrary tag handlers. It expands simple local
+  templates with positional and named arguments, skips Identical and Related,
+  and quotes public, non-fuzzy target translations for supported `msg` and
+  `msg-mw` references. Missing references contribute no fallback text.
+
+  Raw documentation and individual templates are limited to 16,384 bytes.
+  Expansion stops at 65,536 bytes, 12 levels, 64 template or argument nodes
+  or 4,096 visited nodes. Unsafe dependencies, unsupported constructs or a
+  cleaned result over 2,048 bytes cause the service to omit the documentation
+  and record a reason. Missing or disabled documentation is normal.
 - **D — Storage and scheduling** owns `src/Storage/` and `src/Scheduling/`.
   Use a single worker lock and one cursor per mode. Persist progress and
   admissions atomically. Call `ModelRequest::nextFull()` per stage and consume

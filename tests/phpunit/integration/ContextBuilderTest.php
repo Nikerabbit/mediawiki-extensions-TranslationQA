@@ -1,0 +1,199 @@
+<?php
+
+namespace MediaWiki\Extension\TranslationQA\Tests\Integration;
+
+use MediaWiki\Extension\Translate\MessageGroupProcessing\MessageGroups;
+use MediaWiki\Extension\Translate\MessageGroupProcessing\RevTagStore;
+use MediaWiki\Extension\Translate\MessageGroups\MessageGroup;
+use MediaWiki\Extension\Translate\Services as TranslateServices;
+use MediaWiki\Extension\TranslationQA\Context\ContextBuilder;
+use MediaWiki\Extension\TranslationQA\Domain\Candidate;
+use MediaWiki\Extension\TranslationQA\Domain\Exclusion;
+use MediaWiki\Extension\TranslationQA\Domain\ExclusionType;
+use MediaWiki\Extension\TranslationQA\Domain\PreparedContext;
+use MediaWiki\HookContainer\HookContainer;
+use MediaWiki\Revision\RevisionRecord;
+use MediaWikiIntegrationTestCase;
+
+/**
+ * @covers \MediaWiki\Extension\TranslationQA\Context\ContextBuilder
+ * @covers \MediaWiki\Extension\TranslationQA\Context\DocumentationExpander
+ * @group Database
+ */
+class ContextBuilderTest extends MediaWikiIntegrationTestCase {
+	protected function setUp(): void {
+		parent::setUp();
+		$this->overrideConfigValues( [
+			'TranslateMessageNamespaces' => [ NS_MEDIAWIKI ],
+			'TranslateDocumentationLanguageCode' => 'qqq',
+			'TranslateMessageIndex' => 'hash',
+		] );
+		$this->setTemporaryHook( 'PageSaveComplete', HookContainer::NOOP );
+		$group = $this->createStub( MessageGroup::class );
+		$group->method( 'getId' )->willReturn( 'test' );
+		$group->method( 'getNamespace' )->willReturn( NS_MEDIAWIKI );
+		$group->method( 'exists' )->willReturn( true );
+		$group->method( 'getKeys' )->willReturn( [ 'Synthetic', 'Synthetic-label', 'Synthetic-fallback' ] );
+		MessageGroups::singleton()->overrideGroupsForTesting( [ 'test' => $group ] );
+		TranslateServices::getInstance()->getMessageIndex()->rebuild();
+	}
+
+	protected function tearDown(): void {
+		MessageGroups::singleton()->clearProcessCache();
+		parent::tearDown();
+	}
+
+	private function save( string $title, string $text ): RevisionRecord {
+		$status = $this->editPage( $title, $text );
+		$this->assertStatusOK( $status );
+		return $status->getNewRevision();
+	}
+
+	private function candidate(
+		string $sourceText = '  Sample & $1',
+		string $translationText = '  Näyte & $1'
+	): Candidate {
+		$source = $this->save( 'MediaWiki:Synthetic/en', $sourceText );
+		$translation = $this->save( 'MediaWiki:Synthetic/fi', $translationText );
+		return new Candidate(
+			$translation->getPageId(), $translation->getId(), $source->getId(), 1767225600, 'test', 'en', 'fi'
+		);
+	}
+
+	private function prepare( Candidate $candidate ): PreparedContext|Exclusion {
+		/** @var ContextBuilder $builder */
+		$builder = $this->getServiceContainer()->getService( 'TranslationQA.Context' );
+		return $builder->prepare( $candidate );
+	}
+
+	public function testAbsentDocumentationAndExactByteLimit(): void {
+		$text = str_repeat( 'ä', 2048 );
+		$candidate = $this->candidate( $text );
+		$result = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $result );
+		$this->assertSame( [
+			'sourceLanguage' => 'en',
+			'language' => 'fi',
+			'source' => $text,
+			'translation' => '  Näyte & $1',
+		], $result->input->fields() );
+		$this->assertNull( $result->documentationRevisionId );
+		$this->assertNull( $result->omissionCode );
+		$this->assertEquals( new Exclusion( ExclusionType::PERMANENT, 'source-oversize' ),
+			$this->prepare( $this->candidate( $text . 'ä', 'New synthetic translation' ) ) );
+	}
+
+	public function testDocumentationAndLocalizedReferences(): void {
+		$candidate = $this->candidate();
+		$reference = $this->save( 'MediaWiki:Synthetic-label/fi', 'Nimi & <tunnus>' );
+		$this->save( 'MediaWiki:Synthetic-fallback/en', 'English fallback' );
+		$nested = $this->save( 'Template:Synthetic instruction', "Keep <code>\$1</code> as an identifier." );
+		$template = $this->save( 'Template:Babel example',
+			"'''Replace “English” with your language name.'''\nLevel {{{1}}}.\n" .
+			"{{Synthetic instruction}}<noinclude>Unused</noinclude>" );
+		$doc = $this->save( 'MediaWiki:Synthetic/qqq',
+			"{{Babel example|basic}}\nClick {{msg-mw|Synthetic-label}}.\n" .
+			"For {{msg|Synthetic-fallback}}, keep it short.\n" .
+			"See {{msg|Synthetic-fallback}}.\n{{Related|{{#unsupported:sample}}}}\n" .
+			"<nowiki>{{#unsupported:literal}}</nowiki><nowiki />" );
+		$result = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $result );
+		$this->assertSame(
+			"Replace “English” with your language name.\nLevel basic.\nKeep \$1 as an identifier.\n" .
+			"Click “Nimi & <tunnus>”.\nFor another message, keep it short.\n{{#unsupported:literal}}",
+			$result->input->fields()['documentation']
+		);
+		$this->assertSame( [
+			$candidate->edit->revisionId, $candidate->sourceRevisionId, $doc->getId(),
+			$template->getId(), $nested->getId(), $reference->getId(),
+		], $result->revisionIds );
+		$newReference = $this->save( 'MediaWiki:Synthetic-label/fi', 'Uusi nimi' );
+		$updated = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $updated );
+		$this->assertNotSame( $result->input->fingerprint(), $updated->input->fingerprint() );
+		TranslateServices::getInstance()->getRevTagStore()->replaceTag(
+			$newReference->getPage(), RevTagStore::FUZZY_TAG, $newReference->getId()
+		);
+		$fuzzy = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $fuzzy );
+		$this->assertStringContainsString( 'Click another message.', $fuzzy->input->fields()['documentation'] );
+	}
+
+	public function testUnsafeTransclusionAndInvalidLanguageMarkup(): void {
+		$candidate = $this->candidate();
+		$this->save( 'MediaWiki:Synthetic-label/fi', 'Synthetic localized reference' );
+		$this->save( 'MediaWiki:Synthetic/qqq',
+			'Choose {{msg|Synthetic-label|lang=invalid!}}. <span lang="invalid!">Keep $1.</span>' );
+		$result = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $result );
+		$this->assertSame( 'Choose another message. Keep $1.', $result->input->fields()['documentation'] );
+		$this->assertCount( 3, $result->revisionIds );
+		$this->save( 'MediaWiki:Synthetic/qqq', 'Instruction {{:Synthetic private}}' );
+		$result = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $result );
+		$this->assertSame( 'template-unsupported', $result->omissionCode );
+		$this->assertCount( 2, $result->revisionIds );
+	}
+
+	public function testRestrictedTemplateAndStaleTranslation(): void {
+		$candidate = $this->candidate();
+		$template = $this->save( 'Template:Synthetic restricted', 'Restricted synthetic text' );
+		$this->getDb()->newUpdateQueryBuilder()
+			->update( 'revision' )
+			->set( [ 'rev_deleted' => RevisionRecord::DELETED_TEXT ] )
+			->where( [ 'rev_id' => $template->getId() ] )
+			->caller( __METHOD__ )
+			->execute();
+		$this->save( 'MediaWiki:Synthetic/qqq', 'Instruction {{Synthetic restricted}}' );
+		$result = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $result );
+		$this->assertSame( 'template-unsafe', $result->omissionCode );
+		$this->assertArrayNotHasKey( 'documentation', $result->input->fields() );
+
+		$this->save( 'MediaWiki:Synthetic/fi', 'Newer synthetic text' );
+		$this->assertEquals( new Exclusion( ExclusionType::STALE, 'translation-changed' ),
+			$this->prepare( $candidate ) );
+	}
+
+	public function testDisabledDocumentation(): void {
+		$this->overrideConfigValue( 'TranslateDocumentationLanguageCode', false );
+		$candidate = $this->candidate();
+		$this->save( 'MediaWiki:Synthetic/qqq', 'Disabled' );
+		$result = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $result );
+		$this->assertNull( $result->documentationRevisionId );
+		$this->assertArrayNotHasKey( 'documentation', $result->input->fields() );
+	}
+
+	public function testTemplateArgumentsAndRecursionLimit(): void {
+		$candidate = $this->candidate();
+		$this->save( 'Template:Instruction', '{{{verb|Keep}}} {{{item|this}}}.' );
+		$this->save( 'MediaWiki:Synthetic/qqq', '{{Instruction|item=$1}} <nowiki>&amp; <br></nowiki>' );
+		$result = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $result );
+		$this->assertSame( 'Keep $1. &amp; <br>', $result->input->fields()['documentation'] );
+
+		$this->save( 'Template:Instruction', '{{Instruction}}' );
+		$result = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $result );
+		$this->assertSame( 'documentation-expansion-limit', $result->omissionCode );
+		$this->assertCount( 2, $result->revisionIds );
+	}
+
+	public function testDocumentationByteLimits(): void {
+		$candidate = $this->candidate();
+		$this->save( 'MediaWiki:Synthetic/qqq', str_repeat( 'ä', 8193 ) );
+		$result = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $result );
+		$this->assertSame( 'documentation-raw-oversize', $result->omissionCode );
+		$this->save( 'MediaWiki:Synthetic/qqq', str_repeat( 'ä', 1025 ) );
+		$result = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $result );
+		$this->assertSame( 'documentation-clean-oversize', $result->omissionCode );
+		$this->save( 'Template:Synthetic repeat', str_repeat( 'ä', 8192 ) );
+		$this->save( 'MediaWiki:Synthetic/qqq', str_repeat( '{{Synthetic repeat}}', 5 ) );
+		$result = $this->prepare( $candidate );
+		$this->assertInstanceOf( PreparedContext::class, $result );
+		$this->assertSame( 'documentation-expanded-oversize', $result->omissionCode );
+	}
+}
