@@ -14,8 +14,9 @@ MediaWiki's `generateSchemaSql` maintenance command.
 
 The extension defaults to off. Keep active work
 in bounded maintenance commands and use synthetic fixtures for model decisions.
-Live transport, spending, save hooks, deployment, notifications and review UI
-are outside this milestone.
+Live transport, spending, save hooks, deployment and notifications are
+outside this milestone. Keep administrator review read-only, opt-in and
+restricted to synthetic findings. Use the review service for access checks.
 
 - **Discovery** owns delayed revision scans, exact source lookup, eligibility and
   freshness checks. Return typed results for the caller to persist.

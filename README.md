@@ -109,6 +109,35 @@ Fixture output contains only the operational aggregates. `--groups` does not
 add group details to it. The ordinary dry-run output and its optional group
 breakdown remain available without `--fixture`.
 
+## Administrator review service
+
+The read-only `TranslationQA.ReviewQueue` service is disabled by default.
+For development on a disposable wiki, enable dry-run mode and set
+`$wgTranslationQAReviewEnabled = true;`. Grant `translationqa-review` only
+to the intended administrator group in site configuration. The extension
+grants it to no group. Ordinary translation review permissions do not
+provide access.
+
+Only the synthetic fixture scan supplies findings at this stage. The
+ordinary dry run never produces model decisions. The integration tests
+create real local message pages and synthetic decisions. The transport
+simulator alone does not create reviewable wiki revisions.
+
+Call `page()` with the current authority on each request. By default it
+lists confirmed candidates. Separate views cover screening findings
+awaiting confirmation, source issues and low-severity findings. Each row
+represents one translation revision. Filters match exact target language
+codes and group IDs. A page inspects at most ten items in descending
+admission order. Use the returned `next` cursor even on an empty page
+because visibility and freshness checks can hide every row in a slice.
+
+A disabled or unauthorized query returns null. A visible item requires
+current public and reviewer access to every original revision across both
+requests, including neighbouring inputs. The service rechecks eligibility,
+source and translation revisions, documentation and model input fingerprints.
+It returns metadata and verdicts only. Never share or cache results across
+viewers. Reading the queue does not change the stored decisions.
+
 ## Comparing documentation
 
 Run `php maintenance/run.php TranslationQA:Compare --limit 250` to recheck

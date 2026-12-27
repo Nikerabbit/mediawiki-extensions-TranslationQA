@@ -2,5 +2,7 @@
 	"@metadata": {
 		"authors": []
 	},
-	"translationqa-desc": "{{desc|name=TranslationQA|url=https://github.com/Nikerabbit/mediawiki-extensions-TranslationQA}}"
+	"translationqa-desc": "{{desc|name=TranslationQA|url=https://github.com/Nikerabbit/mediawiki-extensions-TranslationQA}}",
+	"right-translationqa-review": "{{doc-right|translationqa-review}}",
+	"action-translationqa-review": "{{doc-action|translationqa-review}}"
 }

@@ -5,7 +5,6 @@ namespace MediaWiki\Extension\TranslationQA\Scheduling;
 use Closure;
 use Generator;
 use LengthException;
-use MediaWiki\Extension\TranslationQA\Domain\Candidate;
 use MediaWiki\Extension\TranslationQA\Domain\ContextBuilder;
 use MediaWiki\Extension\TranslationQA\Domain\Exclusion;
 use MediaWiki\Extension\TranslationQA\Domain\ExclusionType;
@@ -197,10 +196,7 @@ final readonly class BatchScheduler {
 				return $failure;
 			}
 		}
-		$candidate = new Candidate(
-			(int)$row->tqi_page, (int)$row->tqi_translation_rev, (int)$row->tqi_source_rev,
-			ScanStore::unix( $row->tqi_edit_timestamp ), $row->tqi_group, $row->tqi_source_lang, $row->tqi_target_lang
-		);
+		$candidate = ScanStore::candidateFromRow( $row );
 		$check = $this->reader->recheck( $candidate );
 		if ( $check instanceof Exclusion ) {
 			return $check;

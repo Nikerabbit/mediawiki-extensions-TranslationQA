@@ -2,5 +2,7 @@
 	"@metadata": {
 		"authors": []
 	},
-	"translationqa-desc": "Supports quality checks for translations managed by Translate"
+	"translationqa-desc": "Supports quality checks for translations managed by Translate",
+	"right-translationqa-review": "Review translation quality findings",
+	"action-translationqa-review": "review translation quality findings"
 }

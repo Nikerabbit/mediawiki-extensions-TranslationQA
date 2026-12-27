@@ -3,6 +3,7 @@
 use MediaWiki\Extension\Translate\Services as TranslateServices;
 use MediaWiki\Extension\TranslationQA\Context\ContextBuilder;
 use MediaWiki\Extension\TranslationQA\Discovery\TranslationReader;
+use MediaWiki\Extension\TranslationQA\Review\ReviewQueue;
 use MediaWiki\Extension\TranslationQA\Settings;
 use MediaWiki\MediaWikiServices;
 
@@ -15,6 +16,14 @@ return [
 		$services->getRevisionLookup(),
 		$services->getUserFactory(),
 		TranslateServices::getInstance()->getConfigHelper(),
+	),
+	'TranslationQA.ReviewQueue' => static fn ( MediaWikiServices $services ) => new ReviewQueue(
+		$services->getMainConfig()->get( 'TranslationQAReviewEnabled' ) === true &&
+			$services->getMainConfig()->get( 'TranslationQAMode' ) === 'dry-run',
+		$services->getConnectionProvider(),
+		$services->getUserFactory(),
+		$services->getService( 'TranslationQA.Discovery' ),
+		$services->getService( 'TranslationQA.Context' ),
 	),
 	'TranslationQA.Context' => static function ( MediaWikiServices $services ): ContextBuilder {
 		$config = $services->getMainConfig();

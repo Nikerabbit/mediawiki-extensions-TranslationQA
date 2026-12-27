@@ -4,7 +4,6 @@ namespace MediaWiki\Extension\TranslationQA\Maintenance;
 
 use MediaWiki\Extension\TranslationQA\Context\ContextBuilder;
 use MediaWiki\Extension\TranslationQA\Context\DocumentationMetrics;
-use MediaWiki\Extension\TranslationQA\Domain\Candidate;
 use MediaWiki\Extension\TranslationQA\Domain\Exclusion;
 use MediaWiki\Extension\TranslationQA\Domain\RevisionDiscovery;
 use MediaWiki\Extension\TranslationQA\Settings;
@@ -66,11 +65,7 @@ final class Compare extends Maintenance {
 		];
 		foreach ( $rows as $row ) {
 			$result['selected']++;
-			$candidate = new Candidate(
-				(int)$row->tqi_page, (int)$row->tqi_translation_rev, (int)$row->tqi_source_rev,
-				ScanStore::unix( $row->tqi_edit_timestamp ), $row->tqi_group,
-				$row->tqi_source_lang, $row->tqi_target_lang
-			);
+			$candidate = ScanStore::candidateFromRow( $row );
 			$check = $reader->recheck( $candidate );
 			$context = $check instanceof Exclusion ? $check : $builder->prepare( $candidate, $metrics );
 			if ( $context instanceof Exclusion ) {

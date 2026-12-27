@@ -2,6 +2,7 @@
 
 namespace MediaWiki\Extension\TranslationQA\Storage;
 
+use MediaWiki\Extension\TranslationQA\Domain\Candidate;
 use MediaWiki\Extension\TranslationQA\Domain\Cursor;
 use MediaWiki\Extension\TranslationQA\Domain\RevisionDiscovery;
 use MediaWiki\Extension\TranslationQA\Domain\ScanPage;
@@ -110,6 +111,13 @@ final readonly class ScanStore {
 	private function update( int $id, array $fields ): void {
 		$this->db->newUpdateQueryBuilder()->update( 'tqa_scan' )->set( $fields )
 			->where( [ 'tqs_id' => $id ] )->caller( __METHOD__ )->execute();
+	}
+
+	public static function candidateFromRow( \stdClass $row ): Candidate {
+		return new Candidate(
+			(int)$row->tqi_page, (int)$row->tqi_translation_rev, (int)$row->tqi_source_rev,
+			self::unix( $row->tqi_edit_timestamp ), $row->tqi_group, $row->tqi_source_lang, $row->tqi_target_lang
+		);
 	}
 
 	public static function unix( string $timestamp ): int {
