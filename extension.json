@@ -17,6 +17,32 @@
 	"AvailableRights": [
 		"translationqa-review"
 	],
+	"ResourceFileModulePaths": {
+		"localBasePath": "",
+		"remoteExtPath": "TranslationQA"
+	},
+	"ResourceModules": {
+		"ext.translationQA.review": {
+			"class": "MediaWiki\\ResourceLoader\\CodexModule",
+			"codexStyleOnly": true,
+			"codexComponents": [
+				"CdxButton",
+				"CdxTextInput"
+			],
+			"styles": "resources/review.css"
+		}
+	},
+	"SpecialPages": {
+		"TranslationQA": {
+			"class": "MediaWiki\\Extension\\TranslationQA\\Special\\SpecialTranslationQA",
+			"services": [
+				"TranslationQA.ReviewQueue"
+			]
+		}
+	},
+	"ExtensionMessagesFiles": {
+		"TranslationQAAlias": "i18n/TranslationQA.alias.php"
+	},
 	"MessagesDirs": {
 		"TranslationQA": [
 			"i18n"

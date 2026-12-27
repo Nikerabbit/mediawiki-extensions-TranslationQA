@@ -6,8 +6,8 @@ keeps source defects separate from translation findings.
 
 **Offline dry run.** The worker discovers settled edits, prepares public
 translation context and records request groups. It sends no data to models,
-changes no translations and contacts no contributors. There is no live mode
-or user interface.
+changes no translations and contacts no contributors. There is no live mode.
+An opt-in, read-only administrator queue shows synthetic findings only.
 
 ## Installation for development
 
@@ -109,7 +109,7 @@ Fixture output contains only the operational aggregates. `--groups` does not
 add group details to it. The ordinary dry-run output and its optional group
 breakdown remain available without `--fixture`.
 
-## Administrator review service
+## Administrator review
 
 The read-only `TranslationQA.ReviewQueue` service is disabled by default.
 For development on a disposable wiki, enable dry-run mode and set
@@ -122,6 +122,13 @@ Only the synthetic fixture scan supplies findings at this stage. The
 ordinary dry run never produces model decisions. The integration tests
 create real local message pages and synthetic decisions. The transport
 simulator alone does not create reviewable wiki revisions.
+
+With both settings enabled, authorized administrators can visit
+`Special:TranslationQA`. It displays synthetic, unverified suggestions and
+provides exact language and group filters and cursor-based navigation. Each
+row represents one translation revision. Several revisions can share a
+source defect. The page lists verdicts and links to translation pages.
+Explanations, translation text and review actions are outside this first view.
 
 Call `page()` with the current authority on each request. By default it
 lists confirmed candidates. Separate views cover screening findings
@@ -270,7 +277,7 @@ remove superseded work from active review and check public visibility before
 showing results to administrators. On discovering a deleted or suppressed
 input, hide the report and purge explanations for its request. Never
 archive raw prompts or responses. Schema tests demonstrate the required
-relationships. Production cleanup and administration are still pending.
+relationships. Production cleanup and review actions are still pending.
 Plan for filtering and aggregating reports by message group. Choose composite
 indexes after checking the review queries against representative MariaDB data.
 
@@ -408,6 +415,6 @@ A configured proxy can incur charges.
 Deploy the worker and its matching prompt and schema together. The worker
 reads `TQA_MODEL`, `TQA_CEILING` (USD) and `TQA_RESET` (`never` or `monthly`).
 The dry-run worker has no connection to the service. Live scheduling and
-administrator review remain separate steps.
+review actions remain separate steps.
 
 Licensed under GPL-2.0-or-later. See [COPYING](COPYING).

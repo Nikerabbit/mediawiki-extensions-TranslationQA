@@ -1,0 +1,40 @@
+.mw-translationqa-filters {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: end;
+	gap: 0.75em 1em;
+	margin-block: 1em;
+}
+
+.mw-translationqa-filters label {
+	display: grid;
+	gap: 0.25em;
+	font-weight: bold;
+	min-width: 0;
+}
+
+.mw-translationqa-filters select {
+	font: inherit;
+	font-weight: normal;
+	min-height: 32px;
+	min-width: 0;
+	padding-inline: 0.5em;
+}
+
+.mw-translationqa-results {
+	overflow-x: auto;
+}
+
+.mw-translationqa-results .wikitable {
+	width: 100%;
+	margin-top: 0;
+}
+
+.mw-translationqa-results td {
+	overflow-wrap: anywhere;
+	padding: 0.5em;
+}
+
+.mw-translationqa-results td strong {
+	display: block;
+}

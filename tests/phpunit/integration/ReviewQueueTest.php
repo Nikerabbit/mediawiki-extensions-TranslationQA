@@ -3,25 +3,34 @@
 namespace MediaWiki\Extension\TranslationQA\Tests\Integration;
 
 use InvalidArgumentException;
+use MediaWiki\Context\RequestContext;
+use MediaWiki\Exception\PermissionsError;
 use MediaWiki\Extension\Translate\MessageGroupProcessing\MessageGroups;
 use MediaWiki\Extension\Translate\MessageGroups\MessageGroup;
 use MediaWiki\Extension\Translate\Services as TranslateServices;
+use MediaWiki\Extension\TranslationQA\Domain\RevisionDiscovery;
 use MediaWiki\Extension\TranslationQA\Domain\Stage;
 use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
 use MediaWiki\Extension\TranslationQA\Evaluation\ModelResponse;
 use MediaWiki\Extension\TranslationQA\Evaluation\Verdict;
 use MediaWiki\Extension\TranslationQA\Review\ReviewQueue;
+use MediaWiki\Extension\TranslationQA\Special\SpecialTranslationQA;
 use MediaWiki\Extension\TranslationQA\Storage\RequestStore;
 use MediaWiki\Extension\TranslationQA\Storage\ScanStore;
 use MediaWiki\HookContainer\HookContainer;
+use MediaWiki\MainConfigNames;
 use MediaWiki\Permissions\Authority;
+use MediaWiki\Request\FauxRequest;
 use MediaWiki\Revision\RevisionRecord;
+use MediaWiki\SpecialPage\SpecialPage;
 use MediaWikiIntegrationTestCase;
+use RuntimeException;
 use Wikimedia\Timestamp\ConvertibleTimestamp;
 
 /**
  * @covers \MediaWiki\Extension\TranslationQA\Review\ReviewQueue
  * @covers \MediaWiki\Extension\TranslationQA\Review\ReviewItem
+ * @covers \MediaWiki\Extension\TranslationQA\Special\SpecialTranslationQA
  * @group Database
  */
 class ReviewQueueTest extends MediaWikiIntegrationTestCase {
@@ -43,7 +52,27 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		return $authority;
 	}
 
-	private function seed( array $languages = [ 'fi', 'sv' ], string $mode = 'fixture' ): void {
+	private function enableReviewer(): void {
+		$permissions = $this->getServiceContainer()->getMainConfig()->get( MainConfigNames::GroupPermissions );
+		$permissions['sysop'][ReviewQueue::RIGHT] = true;
+		$this->overrideConfigValue( MainConfigNames::GroupPermissions, $permissions );
+	}
+
+	private function specialPage( array $params = [], bool $reviewer = true ): SpecialTranslationQA {
+		$context = new RequestContext();
+		$context->setRequest( new FauxRequest( $params ) );
+		$context->setUser( $this->getTestUser( $reviewer ? [ 'sysop' ] : [] )->getUser() );
+		$context->setTitle( SpecialPage::getTitleFor( 'TranslationQA' ) );
+		$context->setLanguage( $this->getServiceContainer()->getLanguageFactory()->getLanguage( 'en' ) );
+		$page = $this->getServiceContainer()->getSpecialPageFactory()->getPage( 'TranslationQA' );
+		$this->assertInstanceOf( SpecialTranslationQA::class, $page );
+		$page->setContext( $context );
+		return $page;
+	}
+
+	private function seed(
+		array $languages = [ 'fi', 'sv' ], string $mode = 'fixture', string $groupId = 'test'
+	): void {
 		$this->overrideConfigValues( [
 			'TranslationQAMode' => 'dry-run', 'TranslationQAReviewEnabled' => true,
 			'TranslateMessageNamespaces' => [ NS_MAIN ], 'TranslateDocumentationLanguageCode' => 'qqq',
@@ -51,13 +80,13 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		] );
 		$this->setTemporaryHook( 'PageSaveComplete', HookContainer::NOOP );
 		$group = $this->createStub( MessageGroup::class );
-		$group->method( 'getId' )->willReturn( 'test' );
+		$group->method( 'getId' )->willReturn( $groupId );
 		$group->method( 'getNamespace' )->willReturn( NS_MAIN );
 		$group->method( 'getKeys' )->willReturn( [ 'Message' ] );
 		$group->method( 'getSourceLanguage' )->willReturn( 'en' );
 		$group->method( 'getTranslatableLanguages' )->willReturn( MessageGroup::DEFAULT_LANGUAGES );
 		$group->method( 'exists' )->willReturn( true );
-		MessageGroups::singleton()->overrideGroupsForTesting( [ 'test' => $group ] );
+		MessageGroups::singleton()->overrideGroupsForTesting( [ $groupId => $group ] );
 		TranslateServices::getInstance()->getMessageIndex()->rebuild();
 
 		ConvertibleTimestamp::setFakeTime( self::NOW );
@@ -214,5 +243,173 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertCount( 1, $last['items'] );
 		$this->assertSame( 'fi', $last['items'][0]->candidate->language );
 		$this->assertNull( $last['next'] );
+	}
+
+	public function testSpecialPageDisabled(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$this->overrideConfigValue( 'TranslationQAReviewEnabled', false );
+		$page = $this->specialPage();
+		$this->assertFalse( $page->isListed() );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'review queue is unavailable', $html );
+		$this->assertStringNotContainsString( '<table', $html );
+		$this->assertStringNotContainsString( '<form', $html );
+		$this->assertStringNotContainsString( 'Message/fi', $html );
+	}
+
+	public function testSpecialPageDenied(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$page = $this->specialPage( [ 'state' => 'needs-confirmation' ], false );
+		$this->assertFalse( $page->isListed() );
+		try {
+			$page->execute( null );
+			$this->fail( 'Expected a permission error' );
+		} catch ( PermissionsError ) {
+			$page->getOutput()->considerCacheSettingsFinal();
+			$this->assertFalse( $page->getOutput()->couldBePublicCached() );
+		}
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringNotContainsString( 'Message/fi', $html );
+		$this->assertStringNotContainsString( '<table', $html );
+	}
+
+	public function testSpecialPageFiltersAndEscaping(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi', 'sv', 'de', 'fr' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$this->record( Stage::SCREENING, [ 'sv' => 'source' ] );
+		$this->record( Stage::SCREENING, [ 'de' => 'omission' ], 'low' );
+		$this->record( Stage::SCREENING, [ 'fr' => 'language' ] );
+		$this->record( Stage::CONFIRMATION, [ 'fi' => 'meaning' ] );
+		$page = $this->specialPage();
+		$page->execute( null );
+		$this->assertStringContainsString( 'Message/fi', $page->getOutput()->getHTML() );
+		$page = $this->specialPage( [ 'language' => 'fi', 'group' => 'test' ] );
+		$this->assertTrue( $page->isListed() );
+		$page->execute( null );
+		$page->getOutput()->considerCacheSettingsFinal();
+		$this->assertFalse( $page->getOutput()->couldBePublicCached() );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'synthetic, unverified suggestions', $html );
+		$this->assertStringContainsString( 'Message/fi', $html );
+		$this->assertStringNotContainsString( 'Message/sv', $html );
+		$this->assertStringContainsString( 'Syntax', $html );
+		$this->assertStringContainsString( 'Meaning', $html );
+		$this->assertStringContainsString( 'Verdicts differ', $html );
+		$this->assertStringNotContainsString( 'Private reason', $html );
+		$this->assertStringNotContainsString( 'Synthetic fi', $html );
+
+		$page = $this->specialPage( [ 'state' => 'source-issue', 'language' => 'sv' ] );
+		$page->execute( null );
+		$this->assertStringContainsString( 'Message/sv', $page->getOutput()->getHTML() );
+		$this->assertStringContainsString( 'Confirmation has not run', $page->getOutput()->getHTML() );
+
+		foreach ( [ 'low-issue' => 'de', 'needs-confirmation' => 'fr' ] as $state => $code ) {
+			$page = $this->specialPage( [ 'state' => $state ] );
+			$page->execute( null );
+			$this->assertStringContainsString( "Message/$code", $page->getOutput()->getHTML() );
+			$this->assertStringContainsString( 'Confirmation has not run', $page->getOutput()->getHTML() );
+		}
+
+		$unsafe = '<script>alert("x")</script>';
+		$page = $this->specialPage( [ 'group' => $unsafe ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringNotContainsString( $unsafe, $html );
+		$this->assertStringContainsString( '&lt;script&gt;', $html );
+		$this->assertStringNotContainsString( 'Message/fi', $html );
+	}
+
+	public function testSpecialPageInvalidFiltersDoNotBroaden(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
+		foreach ( [
+			[ 'state' => 'accepted' ],
+			[ 'state' => [ 'candidate' ] ],
+			[ 'language' => [ 'fi' ] ],
+			[ 'language' => str_repeat( 'x', 21 ) ],
+			[ 'group' => [ 'test' ] ],
+			[ 'group' => str_repeat( 'x', 513 ) ],
+			[ 'before' => [ '1' ] ],
+			[ 'before' => '0' ],
+			[ 'before' => '-1' ],
+			[ 'before' => '99999999999999999999' ],
+		] as $params ) {
+			$page = $this->specialPage( $params );
+			$page->execute( null );
+			$html = $page->getOutput()->getHTML();
+			$this->assertStringContainsString( 'filters or page link are invalid', $html );
+			$this->assertStringNotContainsString( 'Message/fi', $html );
+			$this->assertStringNotContainsString( '<table', $html );
+		}
+	}
+
+	public function testSpecialPageEscapesStoredGroup(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ], 'fixture', 'unsafe<script>' );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$page = $this->specialPage( [ 'state' => 'needs-confirmation' ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'Message/fi', $html );
+		$this->assertStringContainsString( 'unsafe&lt;script', $html );
+		$this->assertStringNotContainsString( 'unsafe<script>', $html );
+	}
+
+	public function testSpecialPageEmptySliceWithOlderResults(): void {
+		$this->enableReviewer();
+		$languages = [ 'fi', 'sv', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'nl', 'et', 'lv' ];
+		$this->seed( $languages );
+		foreach ( $languages as $code ) {
+			$this->record( Stage::SCREENING, [ $code => 'syntax' ] );
+		}
+		foreach ( array_slice( $languages, 1 ) as $code ) {
+			$this->editPage( "Message/$code", 'Updated' );
+		}
+		$params = [ 'state' => 'needs-confirmation', 'group' => 'test' ];
+		$page = $this->specialPage( $params );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'Older results may still be available', $html );
+		$this->assertStringContainsString( 'Older results', $html );
+		$this->assertStringContainsString( 'group=test', $html );
+		$result = $this->queue()->page(
+			$page->getAuthority(), DecisionDisposition::NEEDS_CONFIRMATION, group: 'test'
+		);
+		$this->assertNotNull( $result );
+		$this->assertNotNull( $result['next'] );
+		$this->assertStringContainsString( 'before=' . $result['next'], $html );
+		$page = $this->specialPage( $params + [ 'before' => (string)$result['next'] ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'Message/fi', $html );
+		$this->assertStringContainsString( 'Newest results', $html );
+		$this->assertStringNotContainsString( 'Older results</a>', $html );
+		$this->assertSame( 1, preg_match( '/href="([^"]*)"[^>]*>Newest results<\/a>/', $html, $match ) );
+		$this->assertStringNotContainsString( 'before=', $match[1] );
+		$this->assertStringContainsString( 'group=test', $match[1] );
+		$this->assertStringNotContainsString( 'name="before"', $html );
+	}
+
+	public function testSpecialPageErrorsAreGeneric(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$reader = $this->createStub( RevisionDiscovery::class );
+		$reader->method( 'recheck' )->willThrowException( new RuntimeException( 'Private error' ) );
+		$this->setService( 'TranslationQA.Discovery', $reader );
+		$page = $this->specialPage( [ 'state' => 'needs-confirmation' ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'review queue could not be loaded', $html );
+		$this->assertStringNotContainsString( 'Private error', $html );
+		$this->assertStringNotContainsString( '<table', $html );
 	}
 }
