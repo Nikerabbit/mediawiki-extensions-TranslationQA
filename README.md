@@ -60,7 +60,7 @@ The worker preserves an unfinished window and resumes the ready queue.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `$wgTranslationQAMode` | `'off'` | Only off and dry-run are recognized |
-| `$wgTranslationQASettleSeconds` | 300 | Wait after the latest edit |
+| `$wgTranslationQASettleSeconds` | 900 | Wait 15 minutes after the latest edit by default |
 | `$wgTranslationQABatchSize` | 10 | One to ten messages per model request |
 
 All public message groups are in scope. Discovery stores the original group

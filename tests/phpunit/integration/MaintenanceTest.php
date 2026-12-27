@@ -76,25 +76,26 @@ class MaintenanceTest extends MediaWikiIntegrationTestCase {
 		$tags = TranslateServices::getInstance()->getRevTagStore();
 		$old = $this->editPage( 'Message/fi', 'Private old translation' )->getNewRevision();
 		$tags->setTransver( $old->getPage(), $old->getId(), $source->getId() );
-		$this->assertSame( 0, $this->runCommand( new Worker(), 299 )['ready'] );
-		$this->assertSame( 1, $this->runCommand( new Worker(), 300 )['ready'] );
+		$this->assertSame( 0, $this->runCommand( new Worker(), 899 )['ready'] );
+		$this->assertSame( 1, $this->runCommand( new Worker(), 900 )['ready'] );
 		foreach ( [ 'fi', 'sv' ] as $code ) {
 			$edit = $this->editPage( "Message/$code", "Private new $code" )->getNewRevision();
 			$tags->setTransver( $edit->getPage(), $edit->getId(), $source->getId() );
 		}
-		$waiting = $this->runCommand( new Worker(), 599 );
+		$waiting = $this->runCommand( new Worker(), 1799 );
 		$this->assertSame( 1, $waiting['superseded'] );
 		$this->assertSame( 0, $waiting['grouped'] );
-		$grouped = $this->runCommand( new Worker(), 600 );
+		$grouped = $this->runCommand( new Worker(), 1800 );
 		$this->assertSame( 2, $grouped['grouped'] );
 		$this->assertSame( 1, $grouped['requests'] );
 		$this->assertSame( 2 * strlen( 'Private documentation' ), $grouped['bytes']['documentation'] );
 		$this->assertGreaterThanOrEqual( 0, $grouped['discoveryMs'] );
 		$this->assertGreaterThanOrEqual( 0, $grouped['groupingMs'] );
-		$replay = $this->runCommand( new Worker(), 601 );
+		$replay = $this->runCommand( new Worker(), 1801 );
 		$this->assertSame( 0, $replay['grouped'] );
-		$this->assertSame( 3, $replay['excluded']['already-admitted'] );
-		$report = $this->runCommand( new Report(), 601 );
+		// The first edit is now outside the ten-minute overlap.
+		$this->assertSame( 2, $replay['excluded']['already-admitted'] );
+		$report = $this->runCommand( new Report(), 1801 );
 		$this->assertSame( $run['runId'], $report['runId'] );
 		$this->assertSame( 3, $report['admitted'] );
 		$this->assertSame( 1, $report['stages']['screening']['requests'] );
@@ -107,16 +108,16 @@ class MaintenanceTest extends MediaWikiIntegrationTestCase {
 		$this->assertStatusOK( $this->editPage( 'Message/qqq', $raw ) );
 		$compare = new Compare();
 		$compare->setOption( 'limit', '1' );
-		$one = $this->runCommand( $compare, 601 );
+		$one = $this->runCommand( $compare, 1801 );
 		$this->assertSame( 1, $one['selected'] );
 		$this->assertSame( [ 'duplicate-args-warning' => 1 ], $one['warnings'] );
 		$this->assertSame( strlen( $raw ), $one['bytes']['raw']['max'] );
 		$this->assertSame( strlen( 'Keep $1' ), $one['bytes']['expanded']['p95'] );
 		$this->assertSame( strlen( 'Keep $1' ), $one['bytes']['cleaned']['p50'] );
 		$this->assertSame( [ 'included -> included' => 1 ], $one['transitions'] );
-		$this->assertSame( $report, $this->runCommand( new Report(), 601 ) );
+		$this->assertSame( $report, $this->runCommand( new Report(), 1801 ) );
 		$this->assertStatusOK( $this->editPage( 'Message/fi', 'Private update' ) );
-		$both = $this->runCommand( new Compare(), 602 );
+		$both = $this->runCommand( new Compare(), 1802 );
 		$this->assertSame( 2, $both['selected'] );
 		$this->assertSame( 1, $both['compared'] );
 		$this->assertSame( 1, array_sum( $both['excluded'] ) );
@@ -130,13 +131,13 @@ class MaintenanceTest extends MediaWikiIntegrationTestCase {
 		$reader->method( 'scan' )->willThrowException( new RuntimeException( 'Private detail' ) );
 		$this->setService( 'TranslationQA.Discovery', $reader );
 		$start = $this->runCommand( new Worker() );
-		$error = $this->runCommand( new Worker(), 300, false );
+		$error = $this->runCommand( new Worker(), 900, false );
 		$this->assertSame( 'failed', $error['status'] );
 		$this->assertSame( 'discovery', $error['operation'] );
 		$this->assertSame( 'unexpected', $error['reason'] );
-		$this->assertSame( self::START, $this->runCommand( new Report(), 301 )['watermark'] );
+		$this->assertSame( self::START, $this->runCommand( new Report(), 901 )['watermark'] );
 		$this->setService( 'TranslationQA.Discovery', $original );
-		$retry = $this->runCommand( new Worker(), 600 );
+		$retry = $this->runCommand( new Worker(), 1800 );
 		$this->assertSame( $start['runId'], $retry['runId'] );
 		$this->assertSame( [ self::START, self::START + 1 ], $retry['window'] );
 	}

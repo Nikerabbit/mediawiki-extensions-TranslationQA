@@ -13,7 +13,7 @@ class SettingsTest extends MediaWikiIntegrationTestCase {
 		$settings = $services->getService( 'TranslationQA.Settings' );
 		$this->assertInstanceOf( Settings::class, $settings );
 		$this->assertSame( 'off', $settings->mode );
-		$this->assertSame( 300, $settings->settleSeconds );
+		$this->assertSame( 900, $settings->settleSeconds );
 	}
 
 	public function testCustomBatchSize(): void {

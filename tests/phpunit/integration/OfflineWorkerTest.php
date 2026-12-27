@@ -69,14 +69,14 @@ class OfflineWorkerTest extends MediaWikiIntegrationTestCase {
 		$worker = new OfflineWorker( $db, $settings, $reader, $builder );
 		$start = $worker->tick( self::START );
 		$this->assertSame( 0, $start['scanned'] );
-		$result = $worker->tick( self::START + 300 );
+		$result = $worker->tick( self::START + 900 );
 		$this->assertSame( $start['runId'], $result['runId'] );
 		$this->assertSame( 2, $result['grouped'] );
 		$this->assertSame( 3, $result['scanned'] );
 		$this->assertSame( 1, $result['pending'] );
 		$this->assertSame( 1, $result['ready'] );
 		$this->assertSame( 0, $result['superseded'] );
-		$summary = $report->read( self::START + 360, 2 );
+		$summary = $report->read( self::START + 960, 2 );
 		$this->assertSame( 3, $summary['admitted'] );
 		$this->assertSame( 2, $summary['contextOmissions']->{'template-unsafe'} );
 		$this->assertSame( [ 'included' => 0, 'missing' => 0 ], $summary['documentation'] );
@@ -86,7 +86,7 @@ class OfflineWorkerTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( 0, $summary['stages']['confirmation']['requests'] );
 		$this->assertArrayNotHasKey( 'groups', $summary );
 		$this->assertStringNotContainsString( 'private-', json_encode( [ $result, $summary ] ) );
-		$groups = $report->read( self::START + 360, 2, true )['groups'];
+		$groups = $report->read( self::START + 960, 2, true )['groups'];
 		$this->assertCount( 1, $groups );
 		$this->assertSame( 'private-group', $groups[0]['group'] );
 		$this->assertSame( 2, $groups[0]['items'] );

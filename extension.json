@@ -41,7 +41,7 @@
 			"value": "off"
 		},
 		"TranslationQASettleSeconds": {
-			"value": 300
+			"value": 900
 		},
 		"TranslationQABatchSize": {
 			"value": 10
