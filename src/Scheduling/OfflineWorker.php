@@ -27,7 +27,7 @@ final readonly class OfflineWorker {
 	}
 
 	public function tick( int $now ): array {
-		if ( $this->settings->mode === 'off' ) {
+		if ( $this->settings->mode !== 'dry-run' ) {
 			return [ 'mode' => 'off', 'status' => 'disabled' ];
 		}
 		$lock = 'TranslationQA:' . sha1( $this->db->getDomainID() );

@@ -19,13 +19,11 @@ final readonly class ScanStore {
 	}
 
 	public function start( int $now, string $mode = 'dry-run' ): int {
-		if ( !in_array( $mode, [ 'dry-run', 'fixture' ], true ) ) {
+		if ( !in_array( $mode, [ 'dry-run', 'fixture', 'live' ], true ) ) {
 			throw new RuntimeException( 'Unknown scan mode' );
 		}
-		$id = $this->db->newSelectQueryBuilder()
-			->select( 'tqs_id' )->from( 'tqa_scan' )->where( [ 'tqs_mode' => $mode ] )
-			->caller( __METHOD__ )->fetchField();
-		if ( $id === false ) {
+		$id = $this->find( $mode );
+		if ( !$id ) {
 			$this->db->newInsertQueryBuilder()->insertInto( 'tqa_scan' )->row( [
 				'tqs_mode' => $mode,
 				'tqs_started' => $this->db->timestamp( $now ),
@@ -35,7 +33,13 @@ final readonly class ScanStore {
 			] )->caller( __METHOD__ )->execute();
 			return (int)$this->db->insertId();
 		}
-		return (int)$id;
+		return $id;
+	}
+
+	public function find( string $mode ): int {
+		return (int)$this->db->newSelectQueryBuilder()
+			->select( 'tqs_id' )->from( 'tqa_scan' )->where( [ 'tqs_mode' => $mode ] )
+			->caller( __METHOD__ )->fetchField();
 	}
 
 	public function advance(

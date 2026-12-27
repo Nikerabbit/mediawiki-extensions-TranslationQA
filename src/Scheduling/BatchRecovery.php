@@ -9,7 +9,7 @@ use Wikimedia\Rdbms\IDatabase;
 
 /** Operator reconciliation under the dispatcher's writer lock. Never contacts the gateway. */
 final readonly class BatchRecovery {
-	public function __construct( private IDatabase $db ) {
+	public function __construct( private IDatabase $db, private bool $live = false ) {
 	}
 
 	/**
@@ -25,7 +25,7 @@ final readonly class BatchRecovery {
 	): array {
 		$store = new RequestStore( $this->db );
 		$refused = [ 'status' => 'refused' ];
-		if ( !$store->isFixtureScan( $scan ) ) {
+		if ( !$store->isScan( $scan, $this->live ? 'live' : 'fixture' ) ) {
 			return $refused;
 		}
 		$receipt = new BatchReceipt( $this->db, $scan );

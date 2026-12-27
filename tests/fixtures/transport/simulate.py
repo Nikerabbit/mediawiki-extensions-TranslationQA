@@ -20,7 +20,7 @@ class Simulation:
             assert not self.ids
             remaining = 1 if self.ready else 0
             self.ready = True
-            return 200, {"data": dict(limit=5, limit_remaining=remaining, limit_reset=None)}
+            return 200, {"data": dict(limit=2, limit_remaining=remaining, limit_reset=None)}
         meta = dict(id="batch_simulation", endpoint=batch.ENDPOINT)
         if (method, path) == ("POST", batch.PATH):
             assert self.ready and not self.ids
@@ -50,7 +50,7 @@ class Simulation:
 
 def main(path):
     simulation = Simulation()
-    gateway.configuration = lambda: ("synthetic/model", 5, None)
+    gateway.configuration = lambda: ("synthetic/model", 2, None)
     gateway.proxy_call = simulation.proxy
     with socket.socket(socket.AF_UNIX) as server:
         server.settimeout(45)

@@ -4,10 +4,10 @@ TranslationQA is an optional MediaWiki extension for identifying clear semantic
 or functional errors in software translations. It prioritizes precision and
 keeps source defects separate from translation findings.
 
-**Offline dry run.** The worker discovers settled edits, prepares public
-translation context and records request groups. It sends no data to models,
-changes no translations and contacts no contributors. There is no live mode.
-An opt-in, read-only administrator queue shows synthetic findings only.
+**Off by default.** Dry-run mode discovers settled edits, prepares public
+translation context and records request groups locally. Live mode sends
+screening requests through an isolated gateway. Neither mode changes
+translations or contacts contributors.
 
 ## Installation for development
 
@@ -31,43 +31,32 @@ php maintenance/run.php TranslationQA:Report
 ```
 
 Both commands return `{"mode":"off","status":"disabled"}` by default.
-To start an offline observation period, set the following in LocalSettings.php.
+To enable dry-run processing, set the following in LocalSettings.php.
 
 ```php
 $wgTranslationQAMode = 'dry-run';
 ```
 
-Run the worker once to establish the start time, then repeat it periodically.
-One invocation per minute is a starting point. Monitor processing time and
-watermark lag during bursts. Each command prints one JSON object.
-
-```sh
-php maintenance/run.php TranslationQA:Worker >> ~/translation-qa-ticks.jsonl
-php maintenance/run.php TranslationQA:Report --groups > ~/translation-qa-report.json
-```
-
-The first invocation starts at the current second. An existing run resumes
-from its saved window, including after a period in off mode. To pause, stop
-invoking the worker or switch to `off`. The report is read-only and returns
+The worker resumes its saved window after interruption or off mode. Switching
+to `off` stops processing. The report is read-only and returns
 `no-run` before the first tick. A busy worker, invalid configuration or
 processing failure returns a nonzero exit status. Retry a failed tick after
 checking its operation and reason codes. Database failures and excessive
 or unknown replica lag stop processing. Discovery retries individual read
-failures only while the revision remains inside the overlap. Queued items
-with temporary read failures wait five minutes before the next attempt.
-The worker preserves an unfinished window and resumes the ready queue.
+failures only while the revision remains inside the overlap. The worker
+preserves an unfinished window and resumes the ready queue.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `$wgTranslationQAMode` | `'off'` | Only off and dry-run are recognized |
+| `$wgTranslationQAMode` | `'off'` | Choose `off`, `dry-run` or `live` |
+| `$wgTranslationQAScreeningModel` | `''` | Exact provider/model ID required for live screening |
+| `$wgTranslationQAReviewEnabled` | false | Enable the restricted administrator queue |
 | `$wgTranslationQASettleSeconds` | 900 | Wait 15 minutes after the latest edit by default |
 | `$wgTranslationQABatchSize` | 10 | One to ten messages per model request |
 
 All public message groups are in scope. Discovery stores the original group
 ID up to 512 bytes. It skips unrepresentable group IDs and language codes
-with an exclusion reason so later edits can still be processed. Run the
-schema updater before restarting an older MySQL or MariaDB dry run to
-widen the group column.
+with an exclusion reason so later edits can still be processed.
 
 The worker scans only settled edits that are still current. Each stage waits
 for a full request. A request is full at the configured count or when the
@@ -187,10 +176,9 @@ The elapsed time includes eligibility checks.
   instructions, the schema and JSON escaping. These per-tick measurements
   are available only in the worker output. Keep detailed logs for at most
   30 days. Database counts remain authoritative after an interrupted tick.
-- Use report volumes and request fill with an external pricing model. A short
-  run can reveal documentation and throughput issues. Use longer historical
-  windows for volume estimates. An offline run cannot measure model quality
-  or how many findings administrators will review.
+- Use report volumes and request fill to understand processing behavior. A
+  short run can reveal documentation and throughput issues. An offline run
+  cannot measure model quality or how many findings administrators will review.
 
 ## Development checks
 
@@ -262,8 +250,8 @@ done
   input fingerprints. Dry runs use the model label `dry-run` and stop after
   grouping. Synthetic tests use `fixture` and exercise decisions at both stages.
 
-  The report shows observed counts, request fill and queue ages. Pricing,
-  model selection and any projected confirmation volume remain outside the
+  The report shows observed counts, request fill and queue ages. Model
+  selection and any projected confirmation volume remain outside the
   extension.
 - **E — Integration** connects the worker and report commands to these
   services. Integration tests exercise tagged synthetic edits, supersession,
@@ -281,93 +269,38 @@ relationships. Production cleanup and review actions are still pending.
 Plan for filtering and aggregating reports by message group. Choose composite
 indexes after checking the review queries against representative MariaDB data.
 
-## Offline screening exchange
+## Exchange and recovery
 
-Use a fresh disposable wiki with the updated schema. The updater adds a
-nullable unique correlation ID to `tqa_request`. Run the updater before
-using this revision with an older development database. The regular worker
-continues to group dry-run requests without dispatching them.
-
-From the MediaWiki root, run this once on a fresh fixture scan with Bash
-and Python 3. The test command uses synthetic inputs and a separate scan.
-Only the opaque ID and bounded chat body go to the standalone process.
-
-```bash
-set -euo pipefail
-export TQA_SYNTHETIC=1
-transport=extensions/TranslationQA/tests/fixtures/transport
-exchange() {
-    php maintenance/run.php "./$transport/Exchange.php" "$@"
-}
-reply=$(exchange --export | python3 -I "$transport/fake.py")
-exchange --import <<< "$reply"
-exchange --import <<< "$reply"
-```
-
-The first import returns `valid` and two decisions. The duplicate returns
-`ignored` with the same count. The fake deliberately reverses item order.
-A repeated export has no output once the two synthetic items are reserved.
-Only the fixture scan can export. The fake uses standard input and output
-without MediaWiki or credentials. Process separation alone provides no
-OS confinement.
+The transport exchanges bounded JSON envelopes containing opaque request IDs
+and validated chat bodies. Synthetic fixtures exercise this contract without
+credentials or provider access.
 
 MediaWiki commits membership and fingerprints before writing the envelope.
-It stores no raw payload. The importer accepts at most 65,536 bytes, matches
-the scan and pending request, checks original visibility and rebuilds current
-inputs before committing all decisions atomically. An invalid envelope
-leaves the request pending. A malformed correlated result fails its screening request.
-A changed input discards that request. A temporary read failure permits retrying
-the same reply. If delivery is uncertain the request stays awaiting and is
-never automatically resubmitted. Use a separate fresh database for the dispatcher simulation below. The offline exchange stops at screening.
+It stores no raw payload. The importer matches the scan and pending request,
+checks original visibility and rebuilds current inputs before committing all
+decisions atomically. Invalid input remains pending; malformed correlated
+results fail only their request. If delivery is uncertain, the request stays
+awaiting and is never automatically resubmitted.
 
-## Simulated dispatcher
-
-The integration workflow runs six separate invocations of
-`Exchange.php --simulate SOCKET` against `tests/fixtures/transport/simulate.py`
-on a disposable wiki with `TQA_SYNTHETIC=1`. The simulator exercises
-gateway dispatch with synthetic provider responses. It blocks the first
-budget check, accepts two screening requests in one batch, waits, imports
-four decisions, acknowledges deletion and checks that the queue is idle.
-See the [integration workflow](.github/workflows/qa.yml) for the commands.
-
-The dispatcher only accepts fixture scans. One writer may have one batch
-outstanding per scan. A failed preflight leaves work ready. The dispatcher
-commits reservations before handing off requests. If the batch ID cannot
-be recorded, the next tick stops for inspection. Polling and cleanup can
-continue with an exhausted budget.
-
-### Recover an interrupted simulation
-
-Use the disposable fixture database with the simulator paused. Recovery
-shares the dispatcher lock, reads only the fixture scan and never contacts
-a provider. Inspect the current receipt first.
-
-```sh
-export TQA_SYNTHETIC=1
-exchange=./extensions/TranslationQA/tests/fixtures/transport/Exchange.php
-php maintenance/run.php "$exchange" --recover show
-```
-
-The result gives the next operation, number of requests and a token tied to
-the current receipt. No token means there is no single recoverable batch.
-For a change, supply the returned token with `--expect`. Reinspect after
-each change. A stale token or incompatible action is refused.
+In live mode, inspect the receipt with `TranslationQA:Worker --recover show`.
+Supply the returned token with `--expect` for changes. Recovery only updates
+local state.
 
 | Action | Use only when |
 | --- | --- |
 | `--recover attach --batch BATCH --ids ID1,ID2` | A submission was accepted but the acknowledgement was lost. Verify the batch independently and supply its exact ordered request IDs. The next tick polls that batch. |
 | `--recover confirmed-unsent` | You verified that the provider never accepted the unacknowledged submission. The next tick can submit fresh requests. A timeout alone is insufficient evidence. |
 | `--recover fail-pending` | Outstanding results cannot be recovered. Mark pending requests as provider failures without resubmitting. Preserve imported decisions. A known batch still needs cleanup. |
-| `--recover confirmed-deleted` | Cleanup is pending and you independently verified deletion in the correct workspace. Clear the local receipt only. |
+| `--recover confirmed-deleted` | Cleanup is pending and you independently verified deletion in the provider account. Clear the local receipt only. |
 
 If acceptance is uncertain, leave the reservation in place while investigating.
-If you abandon a submission without a receipt, check separately for any remote
-artifacts requiring deletion. These controls are synthetic-only.
+Only clear a receipt after independently confirming the corresponding provider
+state.
 
-## Offline OpenRouter batch protocol
+## OpenRouter batch protocol
 
-`transport/batch.py` maps up to 50 screening envelopes to one inline
-Chat Completions batch. The fake injects a simulated API. There is no
+`transport/batch.py` maps bounded screening envelopes to one inline Chat
+Completions batch. The fake injects a simulated API. There is no
 HTTP client, secret or network access in the adapter. Run its tests with
 `python3 -B -m unittest discover -s tests/fixtures/transport`.
 
@@ -395,8 +328,7 @@ HTTP client, secret or network access in the adapter. Run its tests with
   deliberately discarded. A retryable import must keep its batch available.
   A poll returning HTTP 410 treats outstanding results as expired provider
   failures. Retry transient cleanup failures independently. Missing batches
-  (HTTP 404) need inspection because the workspace may have changed.
-
+  (HTTP 404) need inspection because the provider state may have changed.
 
 ## Isolated transport
 
@@ -405,16 +337,15 @@ The scheduler sends one bounded JSON operation to the Python worker over
 prompt, schema and request structure. MediaWiki validates results and owns
 the decision to delete a batch.
 
-The worker makes HTTP requests over `/run/openrouter/api.sock` only. The site
-must supply a restricted reverse proxy that sets authentication, verifies
-OpenRouter TLS and permits only key status, batch creation, polling and
-cleanup. Keep the API key and network access out of the worker. Use a
-dedicated workspace because batch ID syntax cannot establish ownership.
-A configured proxy can incur charges.
+The worker makes HTTP requests over `/run/openrouter/api.sock` only. The site must supply a restricted reverse proxy that sets authentication,
+verifies OpenRouter TLS and permits only key status, batch creation, polling
+and cleanup. Keep the API key and network access out of the worker. Batch ID
+syntax does not establish ownership.
 
 Deploy the worker and its matching prompt and schema together. The worker
-reads `TQA_MODEL`, `TQA_CEILING` (USD) and `TQA_RESET` (`never` or `monthly`).
-The dry-run worker has no connection to the service. Live scheduling and
-review actions remain separate steps.
+reads `TQA_MODEL`, `TQA_CEILING` and `TQA_RESET` (`never` or `monthly`).
+Both budget and submit operations must carry the matching expected model.
+The gateway chooses the model from its own configuration. The dry-run worker
+has no connection to the service.
 
 Licensed under GPL-2.0-or-later. See [COPYING](COPYING).

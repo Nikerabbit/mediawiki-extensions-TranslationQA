@@ -15,7 +15,7 @@ from gateway import batch
 
 MODEL = "synthetic/model"
 KEY_READY = (200, {"data": {
-    "limit": 5, "limit_remaining": 3, "limit_reset": None, "label": "synthetic-private-label",
+    "limit": 25, "limit_remaining": 25, "limit_reset": "monthly", "label": "synthetic-private-label",
 }})
 ACCEPTED = (202, {"endpoint": batch.ENDPOINT, "id": "batch_synthetic", "extra": "discard"})
 
@@ -24,8 +24,8 @@ class RoutingTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {
             "TQA_MODEL": MODEL,
-            "TQA_CEILING": "5",
-            "TQA_RESET": "never",
+            "TQA_CEILING": "25",
+            "TQA_RESET": "monthly",
         }, clear=True))
         self.proxy = self.enterContext(patch.object(gateway, "proxy_call"))
         prompt = (gateway.DATA / "reason-first.prompt.txt").read_text(encoding="utf-8")
@@ -42,7 +42,7 @@ class RoutingTest(unittest.TestCase):
                 "json_schema": {"name": "translation_qa", "strict": True, "schema": schema},
             },
         }
-        self.payload = {"action": "submit", "requests": [{"id": "a" * 32, "body": self.body}]}
+        self.payload = {"action": "submit", "expectedModel": MODEL, "requests": [{"id": "a" * 32, "body": self.body}]}
 
     def request(self, operation):
         reply = gateway.exchange(io.BytesIO(batch.encode(operation)))
@@ -60,9 +60,9 @@ class RoutingTest(unittest.TestCase):
 
     def test_readiness_and_post_fail_closed(self):
         self.proxy.return_value = KEY_READY
-        self.assertEqual(self.request({"action": "budget"}), {"state": "ready"})
+        self.assertEqual(self.request({"action": "budget", "expectedModel": MODEL}), {"state": "ready"})
         for data in (
-            {"limit": 6}, {"limit": None}, {"limit_remaining": 0}, {"limit_reset": "monthly"},
+            {"limit": 26}, {"limit": None}, {"limit_remaining": 0}, {"limit_reset": "never"},
             {"effective_budget": {"remaining_usd": 0}},
         ):
             with self.subTest(data=data):
@@ -70,11 +70,45 @@ class RoutingTest(unittest.TestCase):
                 self.proxy.return_value = (200, {"data": KEY_READY[1]["data"] | data})
                 self.assertEqual(self.request(self.payload), {"state": "budget-blocked"})
                 self.proxy.assert_called_once_with("GET", gateway.KEY_PATH, None)
+        for reply in ((401, {}), (200, {}), (200, {"data": {"limit": 25}})):
+            with self.subTest(reply=reply):
+                self.proxy.reset_mock()
+                self.proxy.return_value = reply
+                self.assertEqual(self.request({"action": "budget", "expectedModel": MODEL}),
+                                 {"state": "budget-blocked"})
+                self.proxy.assert_called_once_with("GET", gateway.KEY_PATH, None)
+
+    def test_operator_configured_monthly_budget_is_supported(self):
+        self.proxy.side_effect = KEY_READY, ACCEPTED
+        self.assertEqual(self.request(self.payload), {"state": "accepted", "batch": "batch_synthetic"})
+        self.assertEqual(self.proxy.call_args_list, [
+            call("GET", gateway.KEY_PATH, None),
+            call("POST", batch.PATH, batch.encode({
+                "endpoint": batch.ENDPOINT, "model": MODEL, "completion_window": "24h",
+                "requests": [{"custom_id": "a" * 32, "body": self.body}],
+            })),
+        ])
+
+    def test_model_binding_rejects_before_proxy(self):
+        for operation in (
+            self.payload | {"expectedModel": "other/model"},
+            {"action": "budget", "expectedModel": "other/model"},
+        ):
+            with self.subTest(operation=operation["action"]):
+                self.assertEqual(self.request(operation), {"state": "budget-blocked"})
+        self.proxy.assert_not_called()
+
+    def test_reset_mismatch_rejects_budget(self):
+        self.proxy.return_value = KEY_READY
+        with patch.dict(os.environ, {"TQA_RESET": "never"}):
+            self.assertEqual(self.request({"action": "budget", "expectedModel": MODEL}),
+                             {"state": "budget-blocked"})
+        self.proxy.assert_called_once_with("GET", gateway.KEY_PATH, None)
 
     def test_configuration_must_be_explicit(self):
         for variable in ("TQA_MODEL", "TQA_CEILING", "TQA_RESET"):
             with self.subTest(variable=variable), patch.dict(os.environ, {variable: ""}):
-                self.assertIsNone(self.request({"action": "budget"}))
+                self.assertIsNone(self.request({"action": "budget", "expectedModel": MODEL}))
                 self.assertEqual(self.request(self.payload), {"state": "not-sent"})
         self.proxy.assert_not_called()
 
@@ -88,7 +122,7 @@ class RoutingTest(unittest.TestCase):
         for action in ("poll", "cleanup"):
             for name in ("proxy://openrouter.ai" + path, "batch_../key", "batch_a?", "batch_a%2f"):
                 self.assertIsNone(self.request(dict(receipt, batch=name, action=action)))
-        self.assertIsNone(self.request(dict(action="budget", path=path)))
+        self.assertIsNone(self.request(dict(action="budget", expectedModel=MODEL, path=path)))
         self.assertIsNone(self.request(dict(method="DELETE", path=path, payload=None)))
         self.proxy.assert_not_called()
 
@@ -138,7 +172,7 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual(gateway.exchange(io.BytesIO(raw)), b"")
         self.proxy.assert_not_called()
         with patch.object(gateway, "dispatch", return_value={"text": "x" * gateway.MAX_INPUT}):
-            self.assertIsNone(self.request({"action": "budget"}))
+            self.assertIsNone(self.request({"action": "budget", "expectedModel": MODEL}))
 
     def test_poll_encodes_only_safe_results_and_closed_failures(self):
         ids = ["a" * 32, "b" * 32, "c" * 32]

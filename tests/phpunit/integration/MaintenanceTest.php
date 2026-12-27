@@ -35,6 +35,17 @@ class MaintenanceTest extends MediaWikiIntegrationTestCase {
 		return json_decode( $json, true, flags: JSON_THROW_ON_ERROR );
 	}
 
+	public function testLiveStartsWithoutAStoredScan(): void {
+		$this->overrideConfigValues( [
+			'TranslationQAMode' => 'live', 'TranslationQAScreeningModel' => 'test/model',
+		] );
+		$this->assertSame( 'idle', $this->runCommand( new Worker() )['dispatch'] );
+		$report = $this->runCommand( new Report() );
+		$this->assertSame( 'live', $report['mode'] );
+		$this->assertSame( 'ok', $report['status'] );
+		$this->assertNull( $report['operational']['currentBatch'] );
+	}
+
 	public function testDisabled(): void {
 		foreach ( [ new Worker(), new Report(), new Compare() ] as $command ) {
 			$this->assertSame( [ 'mode' => 'off', 'status' => 'disabled' ], $this->runCommand( $command ) );

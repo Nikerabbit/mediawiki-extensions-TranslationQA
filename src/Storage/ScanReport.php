@@ -6,7 +6,7 @@ use MediaWiki\Extension\TranslationQA\Domain\Stage;
 use Wikimedia\Rdbms\IReadableDatabase;
 use Wikimedia\Rdbms\SelectQueryBuilder;
 
-/** Aggregate dry-run or synthetic activity without reading model content or explanations. */
+/** Aggregate scan activity without reading model content or explanations. */
 final readonly class ScanReport {
 	private const LATENCY_SAMPLE_LIMIT = 500;
 	private const PROVIDER_BATCH_CAPACITY = 50;
@@ -35,8 +35,10 @@ final readonly class ScanReport {
 		];
 	}
 
-	public function read( int $now, int $size, bool $groups = false, bool $fixture = false ): array {
-		$mode = $fixture ? 'fixture' : 'dry-run';
+	public function read(
+		int $now, int $size, bool $groups = false, bool $fixture = false, string $mode = 'dry-run'
+	): array {
+		$mode = $fixture ? 'fixture' : $mode;
 		$row = $this->db->newSelectQueryBuilder()->select( '*' )->from( 'tqa_scan' )
 			->where( [ 'tqs_mode' => $mode ] )->caller( __METHOD__ )->fetchRow();
 		if ( !$row ) {
@@ -44,7 +46,7 @@ final readonly class ScanReport {
 		}
 		$id = (int)$row->tqs_id;
 		$operational = $this->operational( $id, $now );
-		if ( $fixture ) {
+		if ( $mode !== 'dry-run' ) {
 			return [ 'mode' => $mode, 'status' => 'ok', 'operational' => $operational ];
 		}
 		$states = [];
@@ -101,6 +103,13 @@ final readonly class ScanReport {
 		] + ( $groups ? [ 'groups' => $this->groups( $id ) ] : [] );
 	}
 
+	public function requestItems( int $id, Stage $stage ): int {
+		return (int)$this->db->newSelectQueryBuilder()->select( 'COUNT(*)' )
+			->from( 'tqa_request' )->join( 'tqa_member', null, 'tqm_request = tqr_id' )
+			->where( [ 'tqr_scan' => $id, 'tqr_stage' => $stage->value ] )
+			->caller( __METHOD__ )->fetchField();
+	}
+
 	private function operational( int $id, int $now ): array {
 		$db = $this->db;
 		$batch = $db->newSelectQueryBuilder()->select( [
@@ -153,10 +162,7 @@ final readonly class ScanReport {
 			}
 		}
 		$total = array_sum( $outcomes );
-		$items = (int)$db->newSelectQueryBuilder()->select( 'COUNT(*)' )
-			->from( 'tqa_request' )->join( 'tqa_member', null, 'tqm_request = tqr_id' )
-			->where( [ 'tqr_scan' => $id, 'tqr_stage' => $stage->value ] )
-			->caller( __METHOD__ )->fetchField();
+		$items = $this->requestItems( $id, $stage );
 		return [
 			'pending' => (int)$due->n + $deferred,
 			'due' => (int)$due->n,

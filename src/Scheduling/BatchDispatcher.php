@@ -4,6 +4,7 @@ namespace MediaWiki\Extension\TranslationQA\Scheduling;
 
 use Closure;
 use MediaWiki\Extension\TranslationQA\Domain\Stage;
+use MediaWiki\Extension\TranslationQA\Settings;
 use MediaWiki\Extension\TranslationQA\Storage\BatchReceipt;
 use MediaWiki\Extension\TranslationQA\Storage\RequestStore;
 use stdClass;
@@ -19,18 +20,22 @@ final readonly class BatchDispatcher {
 	 * @param BatchScheduler $scheduler
 	 * @param Closure $exchange Receives an operation and returns a decoded response or null
 	 * @param Closure $commit Commit the maintenance transaction round before handoff
+	 * @param Closure|null $discover Advance discovery only when new submissions are possible
 	 */
 	public function __construct(
 		private IDatabase $db,
 		private BatchScheduler $scheduler,
 		private Closure $exchange,
 		private Closure $commit,
+		private ?Closure $discover = null,
 	) {
 	}
 
-	public function tick( int $scan, int $now, int $size ): string {
+	public function tick( int $scan, int $now, int $size, ?Settings $live = null ): string {
 		$store = new RequestStore( $this->db );
-		if ( !$store->isFixtureScan( $scan ) ) {
+		if ( ( $live && ( $live->mode !== 'live' || !$this->discover ) ) ||
+			!$store->isScan( $scan, $live ? 'live' : 'fixture' )
+		) {
 			return 'disabled';
 		}
 		$receipt = new BatchReceipt( $this->db, $scan );
@@ -39,18 +44,22 @@ final readonly class BatchDispatcher {
 			return 'inspect';
 		}
 		if ( $operation['action'] === 'idle' ) {
-			if ( !$store->ready( $scan, Stage::SCREENING, $now, 1 ) ) {
+			if ( $live ) {
+				( $this->discover )();
+			}
+			if ( count( $store->ready( $scan, Stage::SCREENING, $now, $size ) ) < $size ) {
 				return 'idle';
 			}
-			$budget = $this->call( [ 'action' => 'budget' ] );
+			$policy = [ 'expectedModel' => $live?->screeningModel ?? 'synthetic/model' ];
+			$budget = $this->call( [ 'action' => 'budget' ] + $policy );
 			if ( ( $budget->state ?? null ) !== 'ready' ) {
 				return 'budget-blocked';
 			}
-			$requests = $this->scheduler->reserveScreening( $scan, $now, $size, 500 );
+			$requests = $this->scheduler->reserveScreening( $scan, $now, $size, 500, model: $live?->screeningModel );
 			if ( !$requests ) {
 				return 'idle';
 			}
-			$answer = $this->call( [ 'action' => 'submit', 'requests' => $requests ] );
+			$answer = $this->call( [ 'action' => 'submit', 'requests' => $requests ] + $policy );
 			$ids = array_column( $requests, 'id' );
 			if ( $answer && count( get_object_vars( $answer ) ) === 1 &&
 				in_array( $answer->state ?? null, [ 'not-sent', 'budget-blocked' ], true )

@@ -31,7 +31,9 @@ final class Compare extends Maintenance {
 			/** @var Settings $settings */
 			$settings = $services->getService( 'TranslationQA.Settings' );
 			if ( $settings->mode !== 'dry-run' ) {
-				$this->output( json_encode( [ 'mode' => 'off', 'status' => 'disabled' ], JSON_THROW_ON_ERROR ) . "\n" );
+				$this->output( json_encode(
+					[ 'mode' => $settings->mode, 'status' => 'disabled' ], JSON_THROW_ON_ERROR
+				) . "\n" );
 				return true;
 			}
 			$result = $this->compare( $limit, $services->getService( 'TranslationQA.Discovery' ),

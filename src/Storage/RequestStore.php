@@ -15,14 +15,14 @@ use MediaWiki\Extension\TranslationQA\Evaluation\Severity;
 use MediaWiki\Extension\TranslationQA\Evaluation\Verdict;
 use Wikimedia\Rdbms\IDatabase;
 
-/** Dry runs record groups only. Only synthetic tests supply decisions. */
+/** Dry runs record groups only. */
 final readonly class RequestStore {
 	public function __construct( private IDatabase $db ) {
 	}
 
-	public function isFixtureScan( int $scan ): bool {
+	public function isScan( int $scan, string $mode ): bool {
 		return $this->db->newSelectQueryBuilder()->select( 'tqs_id' )->from( 'tqa_scan' )
-			->where( [ 'tqs_id' => $scan, 'tqs_mode' => 'fixture' ] )->caller( __METHOD__ )->fetchField() !== false;
+			->where( [ 'tqs_id' => $scan, 'tqs_mode' => $mode ] )->caller( __METHOD__ )->fetchField() !== false;
 	}
 
 	private static function pending( Stage $stage ): string {
@@ -101,14 +101,16 @@ final readonly class RequestStore {
 	 * @param int $now
 	 * @param ModelResponse|null $response Only present for synchronous fixtures
 	 * @param string|null $correlation Only present for asynchronous screening
+	 * @param string|null $model Configured screening model
 	 */
 	public function record(
-		int $scan, Stage $stage, array $items, int $now, ?ModelResponse $response, ?string $correlation = null
+		int $scan, Stage $stage, array $items, int $now, ?ModelResponse $response, ?string $correlation = null,
+		?string $model = null
 	): bool {
 		$db = $this->db;
 		$time = $db->timestamp( $now );
 		return $db->doAtomicSection( __METHOD__, function ( IDatabase $db, string $caller ) use (
-			$scan, $stage, $items, $time, $response, $correlation
+			$scan, $stage, $items, $time, $response, $correlation, $model
 		) {
 			$due = $db->newSelectQueryBuilder()->select( [ 'tqi_id', 'tqi_due' ] )->from( 'tqa_item' )
 				->where( [
@@ -122,7 +124,7 @@ final readonly class RequestStore {
 			$pending = $correlation ? 'awaiting' : 'grouped';
 			$db->newInsertQueryBuilder()->insertInto( 'tqa_request' )->row( [
 				'tqr_scan' => $scan, 'tqr_stage' => $stage->value,
-				'tqr_model' => $response || $correlation ? 'fixture' : 'dry-run',
+				'tqr_model' => $model ?? ( $response || $correlation ? 'fixture' : 'dry-run' ),
 				'tqr_correlation' => $correlation,
 				'tqr_prompt_version' => ModelRequest::PROMPT_VERSION,
 				'tqr_schema_version' => ModelRequest::SCHEMA_VERSION,

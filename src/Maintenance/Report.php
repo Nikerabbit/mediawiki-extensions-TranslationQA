@@ -41,15 +41,17 @@ final class Report extends Maintenance {
 		try {
 			$report = new ScanReport( $this->getReplicaDB() );
 			$result = $report->read(
-				ConvertibleTimestamp::time(), $settings->batchSize, $this->hasOption( 'groups' ), $fixture
+				ConvertibleTimestamp::time(), $settings->batchSize, $this->hasOption( 'groups' ), $fixture,
+				$settings->mode
 			);
 			$this->output( json_encode( $result, JSON_THROW_ON_ERROR ) . "\n" );
 			return true;
 		} catch ( Throwable ) {
 			// Database and parser errors can contain private inputs.
-			$mode = $fixture ? 'fixture' : 'dry-run';
+			$mode = $fixture ? 'fixture' : $settings->mode;
 			$this->output( json_encode(
-				[ 'mode' => $mode, 'status' => 'failed', 'operation' => 'report' ], JSON_THROW_ON_ERROR
+				[ 'mode' => $mode, 'status' => 'failed', 'operation' => 'report' ],
+				JSON_THROW_ON_ERROR
 			) . "\n" );
 			return false;
 		}

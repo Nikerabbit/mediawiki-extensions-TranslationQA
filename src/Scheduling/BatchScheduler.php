@@ -73,14 +73,19 @@ final readonly class BatchScheduler {
 	}
 
 	/** @return list<array{id:string,body:object}> */
-	public function reserveScreening( int $scan, int $now, int $size, int $limit, int $maxRequests = 50 ): array {
-		if ( !$this->store->isFixtureScan( $scan ) ) {
+	public function reserveScreening(
+		int $scan, int $now, int $size, int $limit, int $maxRequests = 50, ?string $model = null
+	): array {
+		if ( $maxRequests < 1 || !$this->store->isScan( $scan, $model === null ? 'fixture' : 'live' ) ) {
 			return [];
 		}
 		$requests = [];
 		$stage = Stage::SCREENING;
-		foreach ( $this->batches( $scan, $stage, $now, $size, $limit ) as [ $request, $prefix ] ) {
-			if ( !$this->store->record( $scan, $stage, $prefix, $now, null, $request->requestId ) ) {
+		foreach ( $this->batches( $scan, $stage, $now, $size, $limit ) as [ $request, $prefix, $pending ] ) {
+			if ( $model !== null && !$this->stillCurrent( $prefix, $pending, $stage, $now ) ) {
+				continue;
+			}
+			if ( !$this->store->record( $scan, $stage, $prefix, $now, null, $request->requestId, $model ) ) {
 				break;
 			}
 			$requests[] = [

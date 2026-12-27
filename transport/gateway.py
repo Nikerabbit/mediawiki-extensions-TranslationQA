@@ -152,11 +152,14 @@ def dispatch(operation):
         raise
     call = proxy_call
 
-    if action == "budget" and set(operation) == {"action"}:
+    if action in ("budget", "submit"):
+        if operation.get("expectedModel") != model:
+            return {"state": "budget-blocked"}
+    if action == "budget" and set(operation) == {"action", "expectedModel"}:
         ready = batch.budget_ready(call, ceiling, reset)
         return {"state": "ready" if ready else "budget-blocked"}
     if action == "submit":
-        if set(operation) != {"action", "requests"}:
+        if set(operation) != {"action", "requests", "expectedModel"}:
             return {"state": "not-sent"}
         requests = operation["requests"]
         try:

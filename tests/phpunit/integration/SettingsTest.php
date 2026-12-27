@@ -16,6 +16,21 @@ class SettingsTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( 900, $settings->settleSeconds );
 	}
 
+	/** @dataProvider provideInvalidLiveModel */
+	public function testInvalidLiveModel( string $model ): void {
+		$this->overrideConfigValues( [
+			'TranslationQAMode' => 'live', 'TranslationQAScreeningModel' => $model,
+		] );
+		$this->expectException( InvalidArgumentException::class );
+		$this->getServiceContainer()->getService( 'TranslationQA.Settings' );
+	}
+
+	public static function provideInvalidLiveModel(): array {
+		return [
+			[ '' ], [ 'unknown' ], [ 'test/' . str_repeat( 'x', 124 ) ],
+		];
+	}
+
 	public function testCustomBatchSize(): void {
 		$this->overrideConfigValue( 'TranslationQABatchSize', 3 );
 		$this->assertSame( 3, $this->getServiceContainer()->getService( 'TranslationQA.Settings' )->batchSize );

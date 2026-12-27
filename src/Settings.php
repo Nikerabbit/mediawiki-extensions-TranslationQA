@@ -11,13 +11,21 @@ final readonly class Settings {
 	public string $mode;
 	public int $settleSeconds;
 	public int $batchSize;
+	public string $screeningModel;
 
 	public function __construct( Config $config ) {
 		$mode = $config->get( 'TranslationQAMode' );
-		if ( !in_array( $mode, [ 'off', 'dry-run' ], true ) ) {
+		if ( !in_array( $mode, [ 'off', 'dry-run', 'live' ], true ) ) {
 			throw new InvalidArgumentException( 'Unsupported TranslationQA mode' );
 		}
 		$this->mode = $mode;
+		$model = $config->get( 'TranslationQAScreeningModel' );
+		if ( !is_string( $model ) || strlen( $model ) > 128 ||
+			( $mode === 'live' && !preg_match( '~^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:-]+$~D', $model ) )
+		) {
+			throw new InvalidArgumentException( 'Invalid screening model' );
+		}
+		$this->screeningModel = $model;
 		$this->settleSeconds = self::positive( $config, 'SettleSeconds' );
 		$this->batchSize = self::positive( $config, 'BatchSize' );
 		if ( $this->batchSize > ModelRequest::MAX_ITEMS ) {
