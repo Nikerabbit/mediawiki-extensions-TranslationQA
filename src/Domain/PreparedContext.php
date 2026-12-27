@@ -13,7 +13,7 @@ final readonly class PreparedContext {
 	 * @param Candidate $candidate
 	 * @param ModelInput $input
 	 * @param int|null $documentationRevisionId
-	 * @param list<int> $references Transcluded templates and localized messages
+	 * @param list<int> $references Transcluded pages
 	 * @param string|null $omissionCode Why documentation was omitted
 	 */
 	public function __construct(

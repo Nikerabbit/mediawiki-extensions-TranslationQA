@@ -76,6 +76,23 @@ escaping. Leave that item for the next request. Skip and count an item that
 cannot fit alone. A partial queue can wait indefinitely. Recheck eligibility
 before dispatch.
 
+## Comparing documentation
+
+Run `php maintenance/run.php TranslationQA:Compare --limit 250` to recheck
+the oldest saved dry-run screening members in request order (maximum 2,000).
+This reads the existing scan without changing its queue or contacting a model.
+Normal MediaWiki caches can warm during preprocessing.
+
+Only still-eligible items contribute to both sides of the comparison.
+Transitions compare stored coverage with current documentation, including
+any intervening wiki edits. Previously omitted documentation has no saved
+revision ID. The bytes section gives counts, median, 95th percentile and maximum
+for raw, expanded and cleaned documentation reaching each stage, including
+oversize results measured before rejection. Parser-aborted expansions do
+not contribute a completed size. The documentationBytes total covers only
+included text. Warnings count parser keys and missing templates without arguments.
+The elapsed time includes eligibility checks.
+
 ## Interpreting a dry run
 
 - Worker `scanned`, `excluded` and `grouped` describe one invocation. Queue
@@ -148,17 +165,20 @@ done
   and fingerprints stay local. Only `ModelInput` fields and request-local
   IDs enter a request.
 
-  When Translate documentation is enabled, the service parses wikitext without
-  invoking parser functions or arbitrary tag handlers. It expands simple local
-  templates with positional and named arguments, skips Identical and Related,
-  and quotes public, non-fuzzy target translations for supported `msg` and
-  `msg-mw` references. Missing references contribute no fallback text.
+  Documentation uses MediaWiki's native wikitext preprocessing and the
+  site's parser functions. This assumes a public wiki with trusted parser
+  extensions. Identical and Related are skipped. Documentation expansion is
+  independent of the target language. The `msg` and `msg-*` templates become
+  neutral inline references or disappear from navigation lists. Missing
+  templates contribute no text and are counted in comparison diagnostics.
+  Fix broken markup, unescaped parameter examples and project-specific
+  template errors on the wiki so translators benefit from the same fixes.
 
-  Raw documentation and individual templates are limited to 16,384 bytes.
-  Expansion stops at 65,536 bytes, 12 levels, 64 template or argument nodes
-  or 4,096 visited nodes. Unsafe dependencies, unsupported constructs or a
-  cleaned result over 2,048 bytes cause the service to omit the documentation
-  and record a reason. Missing or disabled documentation is normal.
+  Limits are 16,384 raw documentation bytes, 65,536 expanded bytes
+  and 2,048 cleaned bytes. MediaWiki controls transclusion,
+  depth, node and expensive function limits. Special page inclusion is
+  disabled. Template loops, node or depth exhaustion and size violations
+  omit documentation with a reason. Other warnings are diagnostic only.
 - **D — Storage and scheduling** provides `OfflineWorker::tick()` and
   `ScanReport::read()`. The worker takes a nonblocking database lock scoped to
   the wiki. Its first tick initializes the scan at the current UTC second.

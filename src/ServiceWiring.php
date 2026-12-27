@@ -23,7 +23,6 @@ return [
 			$services->getRevisionLookup(),
 			$services->getUserFactory(),
 			$services->getParserFactory(),
-			TranslateServices::getInstance()->getRevTagStore(),
 			$config->get( 'TranslateDocumentationLanguageCode' ),
 		);
 	},

@@ -4,7 +4,6 @@ namespace MediaWiki\Extension\TranslationQA\Context;
 
 use MediaWiki\Content\TextContent;
 use MediaWiki\Content\WikitextContent;
-use MediaWiki\Extension\Translate\MessageGroupProcessing\RevTagStore;
 use MediaWiki\Extension\Translate\MessageLoading\MessageHandle;
 use MediaWiki\Extension\TranslationQA\Domain\Candidate;
 use MediaWiki\Extension\TranslationQA\Domain\ContextBuilder as ContextBuilderContract;
@@ -14,9 +13,7 @@ use MediaWiki\Extension\TranslationQA\Domain\ModelInput;
 use MediaWiki\Extension\TranslationQA\Domain\PreparedContext;
 use MediaWiki\Page\PageRecord;
 use MediaWiki\Page\PageStore;
-use MediaWiki\Parser\Parser;
 use MediaWiki\Parser\ParserFactory;
-use MediaWiki\Parser\ParserOptions;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Revision\RevisionAccessException;
 use MediaWiki\Revision\RevisionLookup;
@@ -36,20 +33,23 @@ final class ContextBuilder implements ContextBuilderContract {
 		private readonly RevisionLookup $revisions,
 		private readonly UserFactory $users,
 		private readonly ParserFactory $parsers,
-		private readonly RevTagStore $revisionTags,
 		private readonly string|false $documentationLanguage,
 	) {
 	}
 
-	public function prepare( Candidate $candidate ): PreparedContext|Exclusion {
+	public function prepare(
+		Candidate $candidate, ?DocumentationMetrics $metrics = null
+	): PreparedContext|Exclusion {
 		try {
-			return $this->build( $candidate, $this->users->newAnonymous() );
+			return $this->build( $candidate, $this->users->newAnonymous(), $metrics );
 		} catch ( RevisionAccessException ) {
 			return new Exclusion( ExclusionType::UNAVAILABLE, 'read-failed' );
 		}
 	}
 
-	private function build( Candidate $candidate, Authority $anonymous ): PreparedContext|Exclusion {
+	private function build(
+		Candidate $candidate, Authority $anonymous, ?DocumentationMetrics $metrics
+	): PreparedContext|Exclusion {
 		$translationPage = $this->pages->getPageById( $candidate->pageId, self::LATEST );
 		if ( !$translationPage || $translationPage->getLatest() !== $candidate->edit->revisionId ) {
 			return new Exclusion( ExclusionType::STALE, 'translation-changed' );
@@ -93,28 +93,10 @@ final class ContextBuilder implements ContextBuilderContract {
 				$handle->getTitleForLanguage( $this->documentationLanguage ), self::LATEST
 			) : null;
 			if ( $docPage ) {
-				[ $raw, $revisionId ] = $this->readDocumentation( $anonymous, $docPage, 'documentation' );
-				$parser = $this->parsers->create();
-				$parser->startExternalParse(
-					$docPage, ParserOptions::newFromAnon(), Parser::OT_PREPROCESS, true, $revisionId
+				[ $doc, $dependencies ] = $this->expandDocumentation(
+					$docPage, $docPage->getLatest(), $metrics
 				);
-				$expander = new DocumentationExpander(
-					$parser->getPreprocessor(),
-					fn ( Title $title ) => $this->readDependency( $anonymous, $title, 'template' ),
-					fn ( Title $title ) => $this->readDependency( $anonymous, $title, 'reference' ),
-					$candidate->language,
-					self::EXPANDED_BYTES,
-				);
-				$cleaned = DocumentationExpander::clean( $expander->expand( $raw ) );
-				if ( $cleaned === '' ) {
-					throw new DocumentationOmitted( 'documentation-empty' );
-				}
-				if ( strlen( $cleaned ) > ModelInput::DOCUMENTATION_BYTES ) {
-					throw new DocumentationOmitted( 'documentation-clean-oversize' );
-				}
-				$doc = $cleaned;
-				$docId = $revisionId;
-				$dependencies = $expander->revisionIds();
+				$docId = $docPage->getLatest();
 			}
 		} catch ( DocumentationOmitted $e ) {
 			$omission = $e->getMessage();
@@ -123,6 +105,28 @@ final class ContextBuilder implements ContextBuilderContract {
 			$candidate->sourceLanguage, $candidate->language, $texts['source'], $texts['translation'], $doc
 		);
 		return new PreparedContext( $candidate, $input, $docId, $dependencies, $omission );
+	}
+
+	/**
+	 * Expand a specific public documentation revision with current templates.
+	 * @return array{string,list<int>} Clean text and contributing dependency IDs
+	 * @throws DocumentationOmitted
+	 */
+	public function expandDocumentation(
+		PageRecord $page, int $revisionId, ?DocumentationMetrics $metrics = null
+	): array {
+		$anonymous = $this->users->newAnonymous();
+		$raw = $this->readDocumentation( $page, $revisionId, $anonymous, $metrics );
+		$expander = new DocumentationExpander( $this->parsers->create(), self::EXPANDED_BYTES, $anonymous );
+		$cleaned = DocumentationExpander::clean( $expander->expand( $raw, $page, $revisionId, $metrics ) );
+		$metrics?->measure( 'cleaned', strlen( $cleaned ) );
+		if ( $cleaned === '' ) {
+			throw new DocumentationOmitted( 'documentation-empty' );
+		}
+		if ( strlen( $cleaned ) > ModelInput::DOCUMENTATION_BYTES ) {
+			throw new DocumentationOmitted( 'documentation-clean-oversize' );
+		}
+		return [ $cleaned, $expander->revisionIds() ];
 	}
 
 	private function currentRevision( PageRecord $page ): ?RevisionRecord {
@@ -134,36 +138,31 @@ final class ContextBuilder implements ContextBuilderContract {
 		return $revision->getVisibility() === 0 && $anonymous->authorizeRead( 'read', $page );
 	}
 
-	/** @return array{string,int}|null A missing page cannot contribute text. */
-	private function readDependency( Authority $anonymous, Title $title, string $kind ): ?array {
-		$page = $this->pages->getPageByReference( $title, self::LATEST );
-		if ( $page && $kind === 'reference' &&
-			$this->revisionTags->isRevIdFuzzy( $page->getId(), $page->getLatest() )
+	private function readDocumentation(
+		PageRecord $page, int $revisionId, Authority $anonymous, ?DocumentationMetrics $metrics
+	): string {
+		$revision = $this->revisions->getRevisionById( $revisionId, self::LATEST, $page );
+		if ( !$revision || $revision->getPageId() !== $page->getId() ||
+			!$this->isPublic( $anonymous, $page, $revision )
 		) {
-			return null;
-		}
-		return $page ? $this->readDocumentation( $anonymous, $page, $kind ) : null;
-	}
-
-	/** @return array{string,int} */
-	private function readDocumentation( Authority $anonymous, PageRecord $page, string $kind ): array {
-		$revision = $this->currentRevision( $page );
-		if ( !$revision || !$this->isPublic( $anonymous, $page, $revision ) || $page->isRedirect() ) {
-			throw new DocumentationOmitted( "$kind-unsafe" );
+			throw new DocumentationOmitted( 'documentation-unsafe' );
 		}
 		$content = $revision->getContentOrThrow( SlotRecord::MAIN, RevisionRecord::FOR_PUBLIC );
-		if ( !$content instanceof TextContent || ( $kind !== 'reference' && !$content instanceof WikitextContent ) ) {
-			throw new DocumentationOmitted( "$kind-unsupported" );
+		if ( !$content instanceof WikitextContent ) {
+			throw new DocumentationOmitted( 'documentation-unsupported' );
+		}
+		if ( $content->isRedirect() ) {
+			throw new DocumentationOmitted( 'documentation-unsafe' );
 		}
 		$text = $content->getText();
-		$limit = $kind === 'reference' ? ModelInput::TEXT_BYTES : self::RAW_BYTES;
-		if ( strlen( $text ) > $limit ) {
-			throw new DocumentationOmitted( "$kind-raw-oversize" );
+		$metrics?->measure( 'raw', strlen( $text ) );
+		if ( strlen( $text ) > self::RAW_BYTES ) {
+			throw new DocumentationOmitted( 'documentation-raw-oversize' );
 		}
 		if ( !mb_check_encoding( $text, 'UTF-8' ) ) {
-			throw new DocumentationOmitted( "$kind-invalid-text" );
+			throw new DocumentationOmitted( 'documentation-invalid-text' );
 		}
-		return [ $text, $page->getLatest() ];
+		return $text;
 	}
 
 	private function validText( string $text ): bool {

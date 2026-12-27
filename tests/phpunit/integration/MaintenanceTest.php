@@ -6,6 +6,7 @@ use MediaWiki\Extension\Translate\MessageGroupProcessing\MessageGroups;
 use MediaWiki\Extension\Translate\MessageGroups\MessageGroup;
 use MediaWiki\Extension\Translate\Services as TranslateServices;
 use MediaWiki\Extension\TranslationQA\Domain\RevisionDiscovery;
+use MediaWiki\Extension\TranslationQA\Maintenance\Compare;
 use MediaWiki\Extension\TranslationQA\Maintenance\Report;
 use MediaWiki\Extension\TranslationQA\Maintenance\Worker;
 use MediaWiki\HookContainer\HookContainer;
@@ -16,12 +17,13 @@ use Wikimedia\Timestamp\ConvertibleTimestamp;
 /**
  * @covers \MediaWiki\Extension\TranslationQA\Maintenance\Worker
  * @covers \MediaWiki\Extension\TranslationQA\Maintenance\Report
+ * @covers \MediaWiki\Extension\TranslationQA\Maintenance\Compare
  * @group Database
  */
 class MaintenanceTest extends MediaWikiIntegrationTestCase {
 	private const START = 1767225600;
 
-	private function runCommand( Worker|Report $command, int $offset = 0, bool $success = true ): array {
+	private function runCommand( Worker|Report|Compare $command, int $offset = 0, bool $success = true ): array {
 		ConvertibleTimestamp::setFakeTime( self::START + $offset );
 		ob_start();
 		try {
@@ -34,7 +36,7 @@ class MaintenanceTest extends MediaWikiIntegrationTestCase {
 	}
 
 	public function testDisabled(): void {
-		foreach ( [ new Worker(), new Report() ] as $command ) {
+		foreach ( [ new Worker(), new Report(), new Compare() ] as $command ) {
 			$this->assertSame( [ 'mode' => 'off', 'status' => 'disabled' ], $this->runCommand( $command ) );
 		}
 		$this->newSelectQueryBuilder()->select( 'tqs_id' )->from( 'tqa_scan' )->assertEmptyResult();
@@ -100,6 +102,24 @@ class MaintenanceTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( 0, $report['stages']['confirmation']['requests'] );
 		$this->assertSame( 2, $report['batchSize'] );
 		$this->assertArrayNotHasKey( 'projection', $report );
+		$this->assertStatusOK( $this->editPage( 'Template:Hint', 'Keep {{{value}}}' ) );
+		$raw = '{{Hint|value=Private|value=$1}}';
+		$this->assertStatusOK( $this->editPage( 'Message/qqq', $raw ) );
+		$compare = new Compare();
+		$compare->setOption( 'limit', '1' );
+		$one = $this->runCommand( $compare, 601 );
+		$this->assertSame( 1, $one['selected'] );
+		$this->assertSame( [ 'duplicate-args-warning' => 1 ], $one['warnings'] );
+		$this->assertSame( strlen( $raw ), $one['bytes']['raw']['max'] );
+		$this->assertSame( strlen( 'Keep $1' ), $one['bytes']['expanded']['p95'] );
+		$this->assertSame( strlen( 'Keep $1' ), $one['bytes']['cleaned']['p50'] );
+		$this->assertSame( [ 'included -> included' => 1 ], $one['transitions'] );
+		$this->assertSame( $report, $this->runCommand( new Report(), 601 ) );
+		$this->assertStatusOK( $this->editPage( 'Message/fi', 'Private update' ) );
+		$both = $this->runCommand( new Compare(), 602 );
+		$this->assertSame( 2, $both['selected'] );
+		$this->assertSame( 1, $both['compared'] );
+		$this->assertSame( 1, array_sum( $both['excluded'] ) );
 		$this->newSelectQueryBuilder()->select( 'tqd_member' )->from( 'tqa_decision' )->assertEmptyResult();
 	}
 
