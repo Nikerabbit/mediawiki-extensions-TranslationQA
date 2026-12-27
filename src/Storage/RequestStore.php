@@ -40,14 +40,16 @@ final readonly class RequestStore {
 		return iterator_to_array( $query->caller( __METHOD__ )->fetchResultSet(), false );
 	}
 
-	public function exclude( int $id, Stage $stage, Exclusion $why ): void {
+	public function exclude( int $id, Stage $stage, Exclusion $why, int $now ): void {
+		$update = [ 'tqi_state_reason' => $why->reason ];
 		if ( $why->type === ExclusionType::UNAVAILABLE ) {
-			return;
+			// Let later items enter the bounded ready page before retrying this one.
+			$update['tqi_due'] = $this->db->timestamp( $now + 300 );
+		} else {
+			$update['tqi_state'] = $why->type === ExclusionType::STALE ? 'superseded' : 'excluded';
 		}
-		$this->db->newUpdateQueryBuilder()->update( 'tqa_item' )->set( [
-			'tqi_state' => $why->type === ExclusionType::STALE ? 'superseded' : 'excluded',
-			'tqi_state_reason' => $why->reason,
-		] )->where( [ 'tqi_id' => $id, 'tqi_state' => self::pending( $stage ) ] )->caller( __METHOD__ )->execute();
+		$this->db->newUpdateQueryBuilder()->update( 'tqa_item' )->set( $update )
+			->where( [ 'tqi_id' => $id, 'tqi_state' => self::pending( $stage ) ] )->caller( __METHOD__ )->execute();
 	}
 
 	/** @return list<int> */
@@ -134,11 +136,13 @@ final readonly class RequestStore {
 				if ( $code !== null ) {
 					$omissions[$code] = ( $omissions[$code] ?? 0 ) + 1;
 				}
-				$update = [ 'tqi_documentation_rev' => $context->documentationRevisionId ];
+				$update = [ 'tqi_documentation_rev' => $context->documentationRevisionId, 'tqi_state_reason' => null ];
 				if ( !$response ) {
 					$update['tqi_state'] = 'grouped';
+					$update['tqi_state_reason'] = $code;
 				} elseif ( $response->status !== ResponseStatus::VALID ) {
-					$update += [ 'tqi_state' => 'failed', 'tqi_state_reason' => $response->status->value ];
+					$update['tqi_state'] = 'failed';
+					$update['tqi_state_reason'] = $response->status->value;
 				} else {
 					$finding = $response->findings[$number];
 					$decision = $this->decide( $stage, $id, $finding->verdict, $finding->severity );

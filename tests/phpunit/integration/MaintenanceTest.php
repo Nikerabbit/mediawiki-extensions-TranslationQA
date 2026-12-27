@@ -2,9 +2,16 @@
 
 namespace MediaWiki\Extension\TranslationQA\Tests\Integration;
 
+use MediaWiki\Extension\Translate\MessageGroupProcessing\MessageGroups;
+use MediaWiki\Extension\Translate\MessageGroups\MessageGroup;
+use MediaWiki\Extension\Translate\Services as TranslateServices;
+use MediaWiki\Extension\TranslationQA\Domain\RevisionDiscovery;
 use MediaWiki\Extension\TranslationQA\Maintenance\Report;
 use MediaWiki\Extension\TranslationQA\Maintenance\Worker;
+use MediaWiki\HookContainer\HookContainer;
 use MediaWikiIntegrationTestCase;
+use RuntimeException;
+use Wikimedia\Timestamp\ConvertibleTimestamp;
 
 /**
  * @covers \MediaWiki\Extension\TranslationQA\Maintenance\Worker
@@ -12,11 +19,106 @@ use MediaWikiIntegrationTestCase;
  * @group Database
  */
 class MaintenanceTest extends MediaWikiIntegrationTestCase {
-	public function testDryRunCannotStartBeforeIntegration(): void {
-		$this->overrideConfigValue( 'TranslationQAMode', 'dry-run' );
-		$this->expectOutputString( '{"mode":"dry-run","status":"not-implemented"}' . "\n" );
-		$this->assertFalse( ( new Worker() )->execute() );
+	private const START = 1767225600;
+
+	private function runCommand( Worker|Report $command, int $offset = 0, bool $success = true ): array {
+		ConvertibleTimestamp::setFakeTime( self::START + $offset );
+		ob_start();
+		try {
+			$this->assertSame( $success, $command->execute() );
+		} finally {
+			$json = ob_get_clean();
+		}
+		$this->assertStringNotContainsString( 'Private', $json );
+		return json_decode( $json, true, flags: JSON_THROW_ON_ERROR );
+	}
+
+	public function testDisabled(): void {
+		foreach ( [ new Worker(), new Report() ] as $command ) {
+			$this->assertSame( [ 'mode' => 'off', 'status' => 'disabled' ], $this->runCommand( $command ) );
+		}
 		$this->newSelectQueryBuilder()->select( 'tqs_id' )->from( 'tqa_scan' )->assertEmptyResult();
+	}
+
+	public function testDryRunFromTaggedRevisions(): void {
+		$this->overrideConfigValues( [
+			'TranslationQAMode' => 'dry-run',
+			'TranslationQABatchSize' => 2,
+			'TranslateMessageNamespaces' => [ NS_MAIN ],
+			'TranslateDocumentationLanguageCode' => 'qqq',
+			'TranslateMessageIndex' => 'hash',
+		] );
+		$this->setTemporaryHook( 'PageSaveComplete', HookContainer::NOOP );
+		$group = $this->createStub( MessageGroup::class );
+		$group->method( 'getId' )->willReturn( 'test' );
+		$group->method( 'getNamespace' )->willReturn( NS_MAIN );
+		$group->method( 'getKeys' )->willReturn( [ 'Message' ] );
+		$group->method( 'getSourceLanguage' )->willReturn( 'en' );
+		$group->method( 'getTranslatableLanguages' )->willReturn( MessageGroup::DEFAULT_LANGUAGES );
+		$group->method( 'exists' )->willReturn( true );
+		MessageGroups::singleton()->overrideGroupsForTesting( [ 'test' => $group ] );
+		try {
+			TranslateServices::getInstance()->getMessageIndex()->rebuild();
+			$this->checkDryRun();
+		} finally {
+			MessageGroups::singleton()->clearProcessCache();
+		}
+	}
+
+	private function checkDryRun(): void {
+		$this->assertSame( 'no-run', $this->runCommand( new Report() )['status'] );
+		$source = $this->editPage( 'Message/en', 'Private source' )->getNewRevision();
+		$this->assertStatusOK( $this->editPage( 'Message/qqq', 'Private documentation' ) );
+		$run = $this->runCommand( new Worker() );
+		$this->assertSame( 0, $run['scanned'] );
+		$tags = TranslateServices::getInstance()->getRevTagStore();
+		$old = $this->editPage( 'Message/fi', 'Private old translation' )->getNewRevision();
+		$tags->setTransver( $old->getPage(), $old->getId(), $source->getId() );
+		$this->assertSame( 0, $this->runCommand( new Worker(), 299 )['ready'] );
+		$this->assertSame( 1, $this->runCommand( new Worker(), 300 )['ready'] );
+		foreach ( [ 'fi', 'sv' ] as $code ) {
+			$edit = $this->editPage( "Message/$code", "Private new $code" )->getNewRevision();
+			$tags->setTransver( $edit->getPage(), $edit->getId(), $source->getId() );
+		}
+		$waiting = $this->runCommand( new Worker(), 599 );
+		$this->assertSame( 1, $waiting['superseded'] );
+		$this->assertSame( 0, $waiting['grouped'] );
+		$grouped = $this->runCommand( new Worker(), 600 );
+		$this->assertSame( 2, $grouped['grouped'] );
+		$this->assertSame( 1, $grouped['requests'] );
+		$this->assertSame( 2 * strlen( 'Private documentation' ), $grouped['bytes']['documentation'] );
+		$this->assertGreaterThanOrEqual( 0, $grouped['discoveryMs'] );
+		$this->assertGreaterThanOrEqual( 0, $grouped['groupingMs'] );
+		$replay = $this->runCommand( new Worker(), 601 );
+		$this->assertSame( 0, $replay['grouped'] );
+		$this->assertSame( 3, $replay['excluded']['already-admitted'] );
+		$report = $this->runCommand( new Report(), 601 );
+		$this->assertSame( $run['runId'], $report['runId'] );
+		$this->assertSame( 3, $report['admitted'] );
+		$this->assertSame( 1, $report['stages']['screening']['requests'] );
+		$this->assertSame( [ 'included' => 2, 'missing' => 0 ], $report['documentation'] );
+		$this->assertSame( 0, $report['stages']['confirmation']['requests'] );
+		$this->assertSame( 2, $report['batchSize'] );
+		$this->assertArrayNotHasKey( 'projection', $report );
+		$this->newSelectQueryBuilder()->select( 'tqd_member' )->from( 'tqa_decision' )->assertEmptyResult();
+	}
+
+	public function testScanFailureDoesNotLeakOrLoseProgress(): void {
+		$this->overrideConfigValue( 'TranslationQAMode', 'dry-run' );
+		$original = $this->getServiceContainer()->getService( 'TranslationQA.Discovery' );
+		$reader = $this->createStub( RevisionDiscovery::class );
+		$reader->method( 'scan' )->willThrowException( new RuntimeException( 'Private detail' ) );
+		$this->setService( 'TranslationQA.Discovery', $reader );
+		$start = $this->runCommand( new Worker() );
+		$error = $this->runCommand( new Worker(), 300, false );
+		$this->assertSame( 'failed', $error['status'] );
+		$this->assertSame( 'discovery', $error['operation'] );
+		$this->assertSame( 'unexpected', $error['reason'] );
+		$this->assertSame( self::START, $this->runCommand( new Report(), 301 )['watermark'] );
+		$this->setService( 'TranslationQA.Discovery', $original );
+		$retry = $this->runCommand( new Worker(), 600 );
+		$this->assertSame( $start['runId'], $retry['runId'] );
+		$this->assertSame( [ self::START, self::START + 1 ], $retry['window'] );
 	}
 
 	public function testRejectLiveMode(): void {
@@ -43,7 +145,8 @@ class MaintenanceTest extends MediaWikiIntegrationTestCase {
 			->caller( __METHOD__ )
 			->execute();
 
-		$this->expectOutputString( '{"mode":"dry-run","status":"ok","runId":1,"scanned":10}' . "\n" );
-		$this->assertTrue( ( new Report() )->execute() );
+		$report = $this->runCommand( new Report() );
+		$this->assertSame( 1, $report['runId'] );
+		$this->assertSame( 10, $report['scanned'] );
 	}
 }

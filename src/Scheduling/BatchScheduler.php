@@ -32,52 +32,67 @@ final readonly class BatchScheduler {
 	 * @param int $size
 	 * @param int $limit Max rows examined, including skipped and deferred items
 	 * @param Closure|null $fixture Synthetic tests only. Receives a ModelRequest and returns a ModelResponse.
-	 * @return int Items grouped
+	 * @return array Per-tick counts and byte totals for committed groups only
 	 */
 	public function group(
 		int $scan, Stage $stage, int $now, int $size, int $limit, ?Closure $fixture = null
-	): int {
+	): array {
 		$pending = [];
-		$grouped = 0;
-		foreach ( $this->store->ready( $scan, $stage, $now, $limit ) as $row ) {
-			$id = (int)$row->tqi_id;
-			$context = $this->prepare( $row, $stage, $now );
-			if ( $context instanceof Exclusion ) {
-				$this->store->exclude( $id, $stage, $context );
-				continue;
-			}
-			$pending[$id] = [ $row, $context ];
-			while ( $pending ) {
-				$contexts = array_map( static fn ( array $entry ): PreparedContext => $entry[1], $pending );
-				$inputs = array_map( static fn ( PreparedContext $item ): ModelInput => $item->input, $contexts );
-				try {
-					$request = ModelRequest::nextFull(
-						bin2hex( random_bytes( 16 ) ), array_values( $inputs ), $size,
-						$stage === Stage::SCREENING ? 'none' : 'low'
-					);
-				} catch ( LengthException ) {
-					$first = array_key_first( $pending );
-					$this->store->exclude( $first, $stage, new Exclusion( ExclusionType::PERMANENT, 'body-oversize' ) );
-					unset( $pending[$first] );
+		$totals = [
+			'grouped' => 0,
+			'requests' => 0,
+			'bytes' => [ 'source' => 0, 'translation' => 0, 'documentation' => 0, 'body' => 0 ],
+		];
+		$rows = array_reverse( $this->store->ready( $scan, $stage, $now, $limit ) );
+		while ( $rows || $pending ) {
+			// Fill once before encoding. Retain the first non-fitting item for the next group.
+			while ( $rows && count( $pending ) < $size ) {
+				$row = array_pop( $rows );
+				$id = (int)$row->tqi_id;
+				$context = $this->prepare( $row, $stage, $now );
+				if ( $context instanceof Exclusion ) {
+					$this->store->exclude( $id, $stage, $context, $now );
 					continue;
 				}
-				if ( !$request ) {
-					break;
-				}
-				$prefix = array_slice( $contexts, 0, $request->itemCount(), true );
-				/** @var ModelResponse|null $response */
-				$response = $fixture ? $fixture( $request ) : null;
-				if ( $response && !$this->stillCurrent( $prefix, $pending, $stage, $now ) ) {
-					return $grouped;
-				}
-				if ( !$this->store->record( $scan, $stage, $prefix, $now, $response ) ) {
-					return $grouped;
-				}
-				$grouped += count( $prefix );
-				$pending = array_diff_key( $pending, $prefix );
+				$pending[$id] = [ $row, $context ];
 			}
+			$contexts = array_map( static fn ( array $entry ): PreparedContext => $entry[1], $pending );
+			$inputs = array_map( static fn ( PreparedContext $item ): ModelInput => $item->input, $contexts );
+			try {
+				$request = ModelRequest::nextFull(
+					bin2hex( random_bytes( 16 ) ), array_values( $inputs ), $size,
+					$stage === Stage::SCREENING ? 'none' : 'low'
+				);
+			} catch ( LengthException ) {
+				$first = array_key_first( $pending );
+				$why = new Exclusion( ExclusionType::PERMANENT, 'body-oversize' );
+				$this->store->exclude( $first, $stage, $why, $now );
+				unset( $pending[$first] );
+				continue;
+			}
+			if ( !$request ) {
+				break;
+			}
+			$prefix = array_slice( $contexts, 0, $request->itemCount(), true );
+			/** @var ModelResponse|null $response */
+			$response = $fixture ? $fixture( $request ) : null;
+			if ( $response && !$this->stillCurrent( $prefix, $pending, $stage, $now ) ) {
+				break;
+			}
+			if ( !$this->store->record( $scan, $stage, $prefix, $now, $response ) ) {
+				break;
+			}
+			$totals['grouped'] += count( $prefix );
+			$totals['requests']++;
+			$totals['bytes']['body'] += strlen( $request->body );
+			foreach ( $request->payload() as $item ) {
+				foreach ( [ 'source', 'translation', 'documentation' ] as $field ) {
+					$totals['bytes'][$field] += strlen( $item[$field] ?? '' );
+				}
+			}
+			$pending = array_diff_key( $pending, $prefix );
 		}
-		return $grouped;
+		return $totals;
 	}
 
 	private function prepare( \stdClass $row, Stage $stage, int $now ): PreparedContext|Exclusion {
@@ -137,13 +152,14 @@ final readonly class BatchScheduler {
 		foreach ( $items as $id => $context ) {
 			$current = $this->prepare( $pending[$id][0], $stage, $now );
 			if ( $current instanceof Exclusion ) {
-				$this->store->exclude( $id, $stage, $current );
+				$this->store->exclude( $id, $stage, $current, $now );
 				return false;
 			}
 			if ( $context->revisionIds !== $current->revisionIds ||
 				$context->input->fingerprint() !== $current->input->fingerprint()
 			) {
-				$this->store->exclude( $id, $stage, new Exclusion( ExclusionType::STALE, 'context-changed' ) );
+				$why = new Exclusion( ExclusionType::STALE, 'context-changed' );
+				$this->store->exclude( $id, $stage, $why, $now );
 				return false;
 			}
 		}

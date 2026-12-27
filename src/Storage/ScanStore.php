@@ -63,7 +63,7 @@ final readonly class ScanStore {
 			);
 		}
 
-		$page = $reader->scan( $window );
+		$page = $reader->scan( $window, $id );
 		$db->doAtomicSection( __METHOD__, function ( IDatabase $db, string $caller ) use ( $id, $page, $row, $settle ) {
 			$items = [];
 			foreach ( $page->candidates as $candidate ) {

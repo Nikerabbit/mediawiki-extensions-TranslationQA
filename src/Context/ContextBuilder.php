@@ -24,7 +24,6 @@ use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Revision\SlotRecord;
 use MediaWiki\Title\Title;
 use MediaWiki\User\UserFactory;
-use Wikimedia\Rdbms\DBError;
 use Wikimedia\Rdbms\IDBAccessObject;
 
 final class ContextBuilder implements ContextBuilderContract {
@@ -45,7 +44,7 @@ final class ContextBuilder implements ContextBuilderContract {
 	public function prepare( Candidate $candidate ): PreparedContext|Exclusion {
 		try {
 			return $this->build( $candidate, $this->users->newAnonymous() );
-		} catch ( DBError | RevisionAccessException ) {
+		} catch ( RevisionAccessException ) {
 			return new Exclusion( ExclusionType::UNAVAILABLE, 'read-failed' );
 		}
 	}

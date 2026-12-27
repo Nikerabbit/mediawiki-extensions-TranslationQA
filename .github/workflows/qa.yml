@@ -184,3 +184,11 @@ jobs:
             php maintenance/run.php "TranslationQA:$command" |
               jq --exit-status '. == {"mode":"off","status":"disabled"}'
           done
+
+      - name: Check dry-run persistence across CLI processes
+        run: |
+          echo '$wgTranslationQAMode = "dry-run";' >> LocalSettings.php
+          php maintenance/run.php TranslationQA:Report | jq -e '.status == "no-run"'
+          run_id=$(php maintenance/run.php TranslationQA:Worker | jq -e 'select(.status == "ok") | .runId')
+          php maintenance/run.php TranslationQA:Report |
+            jq -e --argjson id "$run_id" '.runId == $id and .stages.screening.requests == 0'

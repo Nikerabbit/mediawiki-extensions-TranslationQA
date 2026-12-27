@@ -251,6 +251,33 @@ class TranslationReaderTest extends MediaWikiIntegrationTestCase {
 			$reader->nonPublicRevisions( [ $source->getId(), $translation->getId() ] ) );
 	}
 
+	public function testIndividualReadFailureDoesNotBlockNextRevision(): void {
+		$source = $this->save( 'Message/en', 'Original', self::TIME - 1 );
+		$first = $this->save( 'Message/fi', 'First' );
+		$second = $this->save( 'Message/sv', 'Second' );
+		$this->tag( $first, $source );
+		$this->tag( $second, $source );
+		$real = $this->getServiceContainer()->getRevisionLookup();
+		$lookup = $this->createStub( RevisionLookup::class );
+		$lookup->method( 'getRevisionById' )->willReturnCallback(
+			static function ( $id, ...$args ) use ( $first, $real ) {
+				if ( $id === $first->getId() ) {
+					throw new RevisionAccessException();
+				}
+				return $real->getRevisionById( $id, ...$args );
+			}
+		);
+		$services = $this->getServiceContainer();
+		$reader = new TranslationReader(
+			$services->getConnectionProvider(), $services->getPageStore(), $lookup,
+			$services->getUserFactory(), TranslateServices::getInstance()->getConfigHelper()
+		);
+		$page = $reader->scan( $this->window() );
+		$this->assertSame( [ 'read-failed' => 1 ], $page->excluded );
+		$this->assertSame( $second->getId(), $page->candidates[0]->edit->revisionId );
+		$this->assertTrue( $page->complete );
+	}
+
 	public function testUnknownHistoricalVisibilityIsRetryable(): void {
 		$lookup = $this->createStub( RevisionLookup::class );
 		$lookup->method( 'getRevisionById' )->willThrowException( new RevisionAccessException() );

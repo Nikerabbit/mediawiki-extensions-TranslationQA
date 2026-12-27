@@ -101,15 +101,22 @@ final readonly class ModelRequest {
 	}
 
 	public static function systemPrompt(): string {
-		return file_get_contents( __DIR__ . '/../../data/reason-first.prompt.txt' );
+		static $prompt;
+		$prompt ??= file_get_contents( __DIR__ . '/../../data/reason-first.prompt.txt' );
+		return $prompt;
 	}
 
 	/** @return array<string,mixed> */
 	public static function responseSchema(): array {
-		return json_decode(
+		static $schema;
+		$schema ??= json_decode(
 			file_get_contents( __DIR__ . '/../../data/reason-first.schema.json' ),
 			true,
 			flags: JSON_THROW_ON_ERROR
 		);
+		if ( !is_array( $schema ) ) {
+			throw new InvalidArgumentException( 'Invalid response schema' );
+		}
+		return $schema;
 	}
 }

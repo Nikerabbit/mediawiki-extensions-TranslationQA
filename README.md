@@ -4,10 +4,10 @@ TranslationQA is an optional MediaWiki extension for identifying clear semantic
 or functional errors in software translations. It prioritizes precision and
 keeps source defects separate from translation findings.
 
-**Offline development.** The extension provides discovery and context services,
-a storage schema and CLI entry points. The worker does not yet run the services.
-There is no production provider or user interface. The extension sends no data
-to models, changes no translations and contacts no contributors.
+**Offline dry run.** The worker discovers settled edits, prepares public
+translation context and records request groups. It sends no data to models,
+changes no translations and contacts no contributors. There is no live mode
+or user interface.
 
 ## Installation for development
 
@@ -31,10 +31,31 @@ php maintenance/run.php TranslationQA:Report
 ```
 
 Both commands return `{"mode":"off","status":"disabled"}` by default.
-Until discovery and scheduling are integrated, the dry-run worker exits
-with a nonzero status and reports `not-implemented`.
-The report reads the persistent dry-run scan ID and examined row count,
-or returns `no-run`. Unsupported modes and invalid limits fail closed.
+To start an offline observation period, set the following in LocalSettings.php.
+
+```php
+$wgTranslationQAMode = 'dry-run';
+```
+
+Run the worker once to establish the start time, then repeat it periodically.
+One invocation per minute is a starting point. Monitor processing time and
+watermark lag during bursts. Each command prints one JSON object.
+
+```sh
+php maintenance/run.php TranslationQA:Worker >> ~/translation-qa-ticks.jsonl
+php maintenance/run.php TranslationQA:Report --groups > ~/translation-qa-report.json
+```
+
+The first invocation starts at the current second. An existing run resumes
+from its saved window, including after a period in off mode. To pause, stop
+invoking the worker or switch to `off`. The report is read-only and returns
+`no-run` before the first tick. A busy worker, invalid configuration or
+processing failure returns a nonzero exit status. Retry a failed tick after
+checking its operation and reason codes. Database failures and excessive
+or unknown replica lag stop processing. Discovery retries individual read
+failures only while the revision remains inside the overlap. Queued items
+with temporary read failures wait five minutes before the next attempt.
+The worker preserves an unfinished window and resumes the ready queue.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -42,12 +63,48 @@ or returns `no-run`. Unsupported modes and invalid limits fail closed.
 | `$wgTranslationQASettleSeconds` | 300 | Wait after the latest edit |
 | `$wgTranslationQABatchSize` | 10 | One to ten messages per model request |
 
-All public message groups are in scope. The planned worker scans only settled
-edits that are still current. Each stage waits for a full request. A request
-is full at the configured count or when the next item would exceed 65,536
-bytes including instructions, schema and JSON escaping. Leave that item for
-the next request. Skip and count an item that cannot fit alone. A partial
-queue can wait indefinitely. Recheck eligibility before dispatch.
+All public message groups are in scope. Discovery stores the original group
+ID up to 512 bytes. It skips unrepresentable group IDs and language codes
+with an exclusion reason so later edits can still be processed. Run the
+schema updater before restarting an older MySQL or MariaDB dry run to
+widen the group column.
+
+The worker scans only settled edits that are still current. Each stage waits
+for a full request. A request is full at the configured count or when the
+next item would exceed 65,536 bytes including instructions, schema and JSON
+escaping. Leave that item for the next request. Skip and count an item that
+cannot fit alone. A partial queue can wait indefinitely. Recheck eligibility
+before dispatch.
+
+## Interpreting a dry run
+
+- Worker `scanned`, `excluded` and `grouped` describe one invocation. Queue
+  counts are snapshots. A null window means no new settled interval was
+  available. Times are UTC Unix seconds. Monitor the gap between the current
+  time and the report watermark relative to the settling delay.
+- Report totals cover the whole run. Use `admitted` for unique revisions and
+  `stages.screening.items` for grouped volume. Scans overlap and include
+  repeated visits. Under sustained load, run additional ticks if the
+  watermark keeps falling behind.
+- For items currently grouped, `documentation.included` counts usable documentation,
+  `documentation.missing` counts absent or disabled documentation and
+  `contextOmissions` breaks down omitted context by reason.
+  Add `--groups` to the report for the same breakdown by message group.
+  Group identifiers are omitted by default. Per-group omission reasons are
+  available for items grouped since this feature was installed.
+- The worker skips revisions already admitted to the run during discovery.
+  `excluded.already-admitted` counts those repeat visits. `deferred` counts
+  screening items waiting to retry and `pending` includes those items.
+- Worker `discoveryMs` and `groupingMs` measure elapsed time. `requests` and
+  `bytes` cover only groups committed in that tick. The source, translation
+  and documentation sizes are UTF-8 bytes. The encoded body size includes
+  instructions, the schema and JSON escaping. These per-tick measurements
+  are available only in the worker output. Keep detailed logs for at most
+  30 days. Database counts remain authoritative after an interrupted tick.
+- Use report volumes and request fill with an external pricing model. A short
+  run can reveal documentation and throughput issues. Use longer historical
+  windows for volume estimates. An offline run cannot measure model quality
+  or how many findings administrators will review.
 
 ## Development checks
 
@@ -68,8 +125,9 @@ npm ci --ignore-scripts
 npm test
 ```
 
-The [CI workflow](.github/workflows/qa.yml) also checks installation, repeated
-updates and disabled commands. After changing abstract schemas, regenerate SQL from the MediaWiki root.
+The [CI workflow](.github/workflows/qa.yml) checks installation, repeated
+updates, disabled commands and dry-run persistence on SQLite and MariaDB.
+After changing abstract schemas, regenerate SQL from the MediaWiki root.
 
 ```sh
 for schema in extensions/TranslationQA/sql/tqa_*.json; do
@@ -101,14 +159,26 @@ done
   or 4,096 visited nodes. Unsafe dependencies, unsupported constructs or a
   cleaned result over 2,048 bytes cause the service to omit the documentation
   and record a reason. Missing or disabled documentation is normal.
-- **D — Storage and scheduling** owns `src/Storage/` and `src/Scheduling/`.
-  Use a single worker lock and one cursor per mode. Persist progress and
-  admissions atomically. Call `ModelRequest::nextFull()` per stage and consume
-  only the returned prefix. Store model and versions per request, fingerprints
-  per member and verdicts per decision. Confirmation uses the saved verdict
-  and severity even if the explanation was too long to store.
-- **E — Integration** connects these services to the commands. Test restart,
-  stale revisions, restrictions and failure recovery before any live work.
+- **D — Storage and scheduling** provides `OfflineWorker::tick()` and
+  `ScanReport::read()`. The worker takes a nonblocking database lock scoped to
+  the wiki. Its first tick initializes the scan at the current UTC second.
+  Each tick examines up to 500 revisions and up to 500 ready items. A fixed
+  window survives restarts. The next window revisits up to ten minutes to
+  catch late tags. Scanned and excluded counts include repeat visits.
+  Admissions are unique per translation revision within a scan.
+
+  Both stages recheck ready items in order. A group closes at the configured
+  count or the 65,536-byte encoded request limit. Partial groups wait across
+  ticks. Each group records dependencies, version identifiers, membership and
+  input fingerprints. Dry runs use the model label `dry-run` and stop after
+  grouping. Synthetic tests use `fixture` and exercise decisions at both stages.
+
+  The report shows observed counts, mean items per request and oldest ready
+  age in seconds. Pricing, model selection and any projected confirmation
+  volume remain outside the extension.
+- **E — Integration** connects the worker and report commands to these
+  services. Integration tests exercise tagged synthetic edits, supersession,
+  a partial queue, restart, replay and recovery from a discovery failure.
 
 The test-only provider replays synthetic results. Only high translation issues
 advance to independent confirmation. A second high translation issue produces
@@ -119,6 +189,8 @@ showing results to administrators. On discovering a deleted or suppressed
 input, hide the report and purge explanations for its request. Never
 archive raw prompts or responses. Schema tests demonstrate the required
 relationships. Production cleanup and administration are still pending.
+Plan for filtering and aggregating reports by message group. Choose composite
+indexes after checking the review queries against representative MariaDB data.
 
 ## Future OpenRouter service
 

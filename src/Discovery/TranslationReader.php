@@ -22,8 +22,6 @@ use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Revision\SlotRecord;
 use MediaWiki\Title\Title;
 use MediaWiki\User\UserFactory;
-use RuntimeException;
-use Wikimedia\Rdbms\DBError;
 use Wikimedia\Rdbms\IConnectionProvider;
 use Wikimedia\Rdbms\IDBAccessObject;
 use Wikimedia\Rdbms\SelectQueryBuilder;
@@ -42,19 +40,11 @@ final class TranslationReader implements RevisionDiscovery {
 	) {
 	}
 
-	public function scan( ScanWindow $window ): ScanPage {
-		try {
-			return $this->scanReplica( $window );
-		} catch ( DBError | RevisionAccessException ) {
-			throw new RuntimeException( 'Discovery data unavailable' );
-		}
-	}
-
-	private function scanReplica( ScanWindow $window ): ScanPage {
+	public function scan( ScanWindow $window, ?int $scanId = null ): ScanPage {
 		$db = $this->connections->getReplicaDatabase();
 		$lag = $db->getLag();
 		if ( $lag === false || $lag > self::MAX_REPLICA_LAG ) {
-			throw new RuntimeException( 'Discovery replica lag exceeds limit or is unknown' );
+			throw new ReplicaLag();
 		}
 
 		$query = $db->newSelectQueryBuilder()
@@ -74,6 +64,12 @@ final class TranslationReader implements RevisionDiscovery {
 			// One lookahead row tells the caller whether this window is exhausted.
 			->limit( $window->limit + 1 )
 			->caller( __METHOD__ );
+		if ( $scanId !== null ) {
+			// A lagging replica can miss an admission. The unique key remains authoritative.
+			$query->select( 'tqi_id' )->leftJoin( 'tqa_item', null, [
+				'tqi_scan' => $scanId, 'tqi_translation_rev = rev_id',
+			] );
+		}
 		if ( $window->after ) {
 			$timestamp = $db->timestamp( $window->after->timestamp );
 			$query->andWhere( $db->orExpr( [
@@ -94,13 +90,17 @@ final class TranslationReader implements RevisionDiscovery {
 				break;
 			}
 			$edit = new Cursor( (int)ConvertibleTimestamp::convert( TS_UNIX, $row->rev_timestamp ), (int)$row->rev_id );
-			$result = $row->rt_revision === null
-				? new Exclusion( ExclusionType::PERMANENT, 'missing-source-tag' )
-				: $this->check( (int)$row->rev_page, $edit );
+			try {
+				$result = match ( true ) {
+					isset( $row->tqi_id ) => new Exclusion( ExclusionType::PERMANENT, 'already-admitted' ),
+					$row->rt_revision === null => new Exclusion( ExclusionType::PERMANENT, 'missing-source-tag' ),
+					default => $this->check( (int)$row->rev_page, $edit ),
+				};
+			} catch ( RevisionAccessException ) {
+				// Revisit this revision during overlap without holding up unrelated edits.
+				$result = new Exclusion( ExclusionType::UNAVAILABLE, 'read-failed' );
+			}
 			if ( $result instanceof Exclusion ) {
-				if ( $result->type === ExclusionType::UNAVAILABLE ) {
-					throw new RuntimeException( 'Discovery data unavailable' );
-				}
 				$excluded[$result->reason] = ( $excluded[$result->reason] ?? 0 ) + 1;
 				$rows[] = $edit;
 			} else {
@@ -117,7 +117,7 @@ final class TranslationReader implements RevisionDiscovery {
 				return $result;
 			}
 			return $result == $candidate ? true : new Exclusion( ExclusionType::STALE, 'identity-changed' );
-		} catch ( DBError | RevisionAccessException ) {
+		} catch ( RevisionAccessException ) {
 			return new Exclusion( ExclusionType::UNAVAILABLE, 'read-failed' );
 		}
 	}
@@ -134,7 +134,7 @@ final class TranslationReader implements RevisionDiscovery {
 				}
 			}
 			return $restricted;
-		} catch ( DBError | RevisionAccessException ) {
+		} catch ( RevisionAccessException ) {
 			return new Exclusion( ExclusionType::UNAVAILABLE, 'read-failed' );
 		}
 	}

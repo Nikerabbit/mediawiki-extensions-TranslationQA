@@ -3,8 +3,8 @@
 namespace MediaWiki\Extension\TranslationQA\Domain;
 
 interface RevisionDiscovery {
-	/** Read exact source tags. Failures must not advance the caller's cursor. */
-	public function scan( ScanWindow $window ): ScanPage;
+	/** Skip known admissions on overlap. Systemic failures must leave the cursor unchanged. */
+	public function scan( ScanWindow $window, ?int $scanId = null ): ScanPage;
 
 	/** Check the latest edit even if it has no source tag. */
 	public function recheck( Candidate $candidate ): true|Exclusion;

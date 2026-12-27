@@ -85,10 +85,15 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 		$this->docs[1] = str_repeat( "\x01", 2048 );
 		$this->text[2] = str_repeat( "\x01", 3900 );
 		$this->text[3] = $this->text[2];
-		$this->assertSame( 1, $scheduler->group( $this->scan, Stage::SCREENING, self::NOW, 4, 10 ) );
+		$result = $scheduler->group( $this->scan, Stage::SCREENING, self::NOW, 4, 10 );
+		$this->assertSame( 1, $result['grouped'] );
+		$this->assertSame( 3900, $result['bytes']['source'] );
+		$this->assertSame( 3900, $result['bytes']['translation'] );
+		$this->assertSame( 13, $result['bytes']['documentation'] );
+		$this->assertLessThanOrEqual( ModelRequest::MAX_BYTES, $result['bytes']['body'] );
 		$this->assertSame( [ 'excluded', 'grouped', 'ready', 'ready' ], $this->values( 'tqa_item', 'tqi_state' ) );
-		$this->assertSame( 0, $scheduler->group( $this->scan, Stage::SCREENING, self::NOW + 86400, 4, 10 ) );
-		$this->assertSame( 2, $scheduler->group( $this->scan, Stage::SCREENING, self::NOW + 86401, 2, 10 ) );
+		$this->assertSame( 0, $scheduler->group( $this->scan, Stage::SCREENING, self::NOW + 86400, 4, 10 )['grouped'] );
+		$this->assertSame( 2, $scheduler->group( $this->scan, Stage::SCREENING, self::NOW + 86401, 2, 10 )['grouped'] );
 		$this->assertSame( [], $this->values( 'tqa_decision', 'tqd_reason', 'tqd_member' ) );
 	}
 
@@ -96,11 +101,11 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 		$scheduler = $this->queue( 4 );
 		$this->assertSame( 4, $scheduler->group(
 			$this->scan, Stage::SCREENING, self::NOW, 2, 4, $this->fixture( ... )
-		) );
+		)['grouped'] );
 		$this->restricted = [ 41 ];
 		$this->assertSame( 1, $scheduler->group(
 			$this->scan, Stage::CONFIRMATION, self::NOW + 1, 1, 4, $this->fixture( ... )
-		) );
+		)['grouped'] );
 		$this->assertSame( [ 'restricted', 'restricted', 'accepted', 'candidate' ],
 			$this->values( 'tqa_item', 'tqi_state' ) );
 		$this->assertSame( 'category-disagreement', $this->values( 'tqa_item', 'tqi_state_reason' )[3] );
@@ -110,21 +115,23 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 		], $this->values( 'tqa_decision', 'tqd_reason', 'tqd_member' ) );
 		$this->assertSame( 0, $scheduler->group(
 			$this->scan, Stage::CONFIRMATION, self::NOW + 32 * 86400, 1, 4, $this->fixture( ... )
-		) );
+		)['grouped'] );
 		$this->assertCount( 5, $this->values( 'tqa_decision', 'tqd_reason', 'tqd_member' ) );
 	}
 
 	public function testStaleInputAndTransientFailure(): void {
 		$scheduler = $this->queue( 2 );
 		$this->excluded[1] = new Exclusion( ExclusionType::UNAVAILABLE, 'read-failed' );
-		$this->assertSame( 0, $scheduler->group( $this->scan, Stage::SCREENING, self::NOW, 2, 4 ) );
+		$this->assertSame( 0, $scheduler->group( $this->scan, Stage::SCREENING, self::NOW, 2, 4 )['grouped'] );
 		$this->excluded = [];
-		$scheduler->group( $this->scan, Stage::SCREENING, self::NOW, 2, 4, $this->fixture( ... ) );
-		$this->text[2] = 'Updated';
+		$this->assertSame( 0, $scheduler->group( $this->scan, Stage::SCREENING, self::NOW + 299, 2, 4 )['grouped'] );
+		$scheduler->group( $this->scan, Stage::SCREENING, self::NOW + 300, 2, 4, $this->fixture( ... ) );
+		$this->assertSame( [ null, null ], $this->values( 'tqa_item', 'tqi_state_reason' ) );
+		$this->text[1] = 'Updated';
 		$this->assertSame( 0, $scheduler->group(
-			$this->scan, Stage::CONFIRMATION, self::NOW, 1, 4, $this->fixture( ... )
-		) );
-		$this->assertSame( [ 'accepted', 'superseded' ], $this->values( 'tqa_item', 'tqi_state' ) );
+			$this->scan, Stage::CONFIRMATION, self::NOW + 300, 1, 4, $this->fixture( ... )
+		)['grouped'] );
+		$this->assertSame( [ 'superseded', 'accepted' ], $this->values( 'tqa_item', 'tqi_state' ) );
 	}
 
 	public function testEditDuringReceiptAndMalformedResult(): void {

@@ -4,13 +4,16 @@ namespace MediaWiki\Extension\TranslationQA\Maintenance;
 
 use InvalidArgumentException;
 use MediaWiki\Extension\TranslationQA\Settings;
+use MediaWiki\Extension\TranslationQA\Storage\ScanReport;
 use MediaWiki\Maintenance\Maintenance;
-use Wikimedia\Rdbms\DBError;
+use Throwable;
+use Wikimedia\Timestamp\ConvertibleTimestamp;
 
 final class Report extends Maintenance {
 	public function __construct() {
 		parent::__construct();
 		$this->addDescription( 'Report aggregate TranslationQA scan data.' );
+		$this->addOption( 'groups', 'Include documentation coverage by message group' );
 		$this->requireExtension( 'TranslationQA' );
 	}
 
@@ -29,30 +32,16 @@ final class Report extends Maintenance {
 		}
 
 		try {
-			$scan = $this->getReplicaDB()->newSelectQueryBuilder()
-				->select( [ 'tqs_id', 'tqs_scanned' ] )
-				->from( 'tqa_scan' )
-				->where( [ 'tqs_mode' => 'dry-run' ] )
-				->caller( __METHOD__ )
-				->fetchRow();
-		} catch ( DBError ) {
+			$report = new ScanReport( $this->getReplicaDB() );
+			$result = $report->read( ConvertibleTimestamp::time(), $settings->batchSize, $this->hasOption( 'groups' ) );
+			$this->output( json_encode( $result, JSON_THROW_ON_ERROR ) . "\n" );
+			return true;
+		} catch ( Throwable ) {
+			// Database and parser errors can contain private inputs.
 			$this->output( json_encode(
-				[ 'mode' => 'dry-run', 'status' => 'database-error' ], JSON_THROW_ON_ERROR
+				[ 'mode' => 'dry-run', 'status' => 'failed', 'operation' => 'report' ], JSON_THROW_ON_ERROR
 			) . "\n" );
 			return false;
 		}
-
-		if ( $scan === false ) {
-			$this->output( json_encode( [ 'mode' => 'dry-run', 'status' => 'no-run' ], JSON_THROW_ON_ERROR ) . "\n" );
-			return true;
-		}
-
-		$this->output( json_encode( [
-			'mode' => 'dry-run',
-			'status' => 'ok',
-			'runId' => (int)$scan->tqs_id,
-			'scanned' => (int)$scan->tqs_scanned,
-		], JSON_THROW_ON_ERROR ) . "\n" );
-		return true;
 	}
 }
