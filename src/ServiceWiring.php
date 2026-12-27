@@ -18,12 +18,13 @@ return [
 		TranslateServices::getInstance()->getConfigHelper(),
 	),
 	'TranslationQA.ReviewQueue' => static fn ( MediaWikiServices $services ) => new ReviewQueue(
-		$services->getMainConfig()->get( 'TranslationQAReviewEnabled' ) === true &&
-			$services->getMainConfig()->get( 'TranslationQAMode' ) === 'dry-run',
+		$services->getMainConfig()->get( 'TranslationQAReviewEnabled' ) === true,
 		$services->getConnectionProvider(),
 		$services->getUserFactory(),
 		$services->getService( 'TranslationQA.Discovery' ),
 		$services->getService( 'TranslationQA.Context' ),
+		$services->getRevisionLookup(),
+		$services->getMainConfig()->get( 'TranslationQAMode' ) !== 'dry-run',
 	),
 	'TranslationQA.Context' => static function ( MediaWikiServices $services ): ContextBuilder {
 		$config = $services->getMainConfig();

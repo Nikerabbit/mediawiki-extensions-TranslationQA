@@ -38,3 +38,18 @@
 .mw-translationqa-results td strong {
 	display: block;
 }
+
+.mw-translationqa-context {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 20em), 1fr));
+	gap: 1em;
+}
+
+.mw-translationqa-context section {
+	min-width: 0;
+}
+
+.mw-translationqa-text {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}

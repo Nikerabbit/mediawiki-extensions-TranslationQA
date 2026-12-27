@@ -14,8 +14,11 @@ use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
 use MediaWiki\Extension\TranslationQA\Evaluation\ModelResponse;
 use MediaWiki\Extension\TranslationQA\Evaluation\Verdict;
 use MediaWiki\Extension\TranslationQA\Review\ReviewQueue;
+use MediaWiki\Extension\TranslationQA\Scheduling\LiveWorker;
+use MediaWiki\Extension\TranslationQA\Settings;
 use MediaWiki\Extension\TranslationQA\Special\SpecialTranslationQA;
 use MediaWiki\Extension\TranslationQA\Storage\RequestStore;
+use MediaWiki\Extension\TranslationQA\Storage\ScanReport;
 use MediaWiki\Extension\TranslationQA\Storage\ScanStore;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\MainConfigNames;
@@ -30,6 +33,8 @@ use Wikimedia\Timestamp\ConvertibleTimestamp;
 /**
  * @covers \MediaWiki\Extension\TranslationQA\Review\ReviewQueue
  * @covers \MediaWiki\Extension\TranslationQA\Review\ReviewItem
+ * @covers \MediaWiki\Extension\TranslationQA\Review\ReviewDetail
+ * @covers \MediaWiki\Extension\TranslationQA\Review\ReviewStage
  * @covers \MediaWiki\Extension\TranslationQA\Special\SpecialTranslationQA
  * @group Database
  */
@@ -71,10 +76,12 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 	}
 
 	private function seed(
-		array $languages = [ 'fi', 'sv' ], string $mode = 'fixture', string $groupId = 'test'
+		array $languages = [ 'fi', 'sv' ], string $mode = 'fixture', string $groupId = 'test', array $options = []
 	): void {
 		$this->overrideConfigValues( [
-			'TranslationQAMode' => 'dry-run', 'TranslationQAReviewEnabled' => true,
+			'TranslationQAMode' => $mode === 'live' ? 'live' : 'dry-run',
+			'TranslationQAScreeningModel' => 'test/model',
+			'TranslationQAReviewEnabled' => true, 'TranslationQABatchSize' => 2,
 			'TranslateMessageNamespaces' => [ NS_MAIN ], 'TranslateDocumentationLanguageCode' => 'qqq',
 			'TranslateMessageIndex' => 'hash',
 		] );
@@ -90,10 +97,19 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		TranslateServices::getInstance()->getMessageIndex()->rebuild();
 
 		ConvertibleTimestamp::setFakeTime( self::NOW );
-		$source = $this->editPage( 'Message/en', 'Original' )->getNewRevision();
-		$this->editPage( 'Message/qqq', 'Synthetic documentation' );
+		$source = $this->editPage( 'Message/en', $options['source'] ?? 'Original' )->getNewRevision();
+		$documentation = array_key_exists( 'documentation', $options )
+			? $options['documentation'] : 'Synthetic documentation';
+		if ( $documentation !== null ) {
+			$this->editPage( 'Message/qqq', $documentation );
+		}
 		foreach ( $languages as $code ) {
-			$edit = $this->editPage( "Message/$code", "Synthetic $code" )->getNewRevision();
+			if ( $options['parent'] ?? false ) {
+				$this->editPage( "Message/$code", 'Earlier synthetic translation' );
+			}
+			$edit = $this->editPage(
+				"Message/$code", $options['translations'][$code] ?? "Synthetic $code"
+			)->getNewRevision();
 			TranslateServices::getInstance()->getRevTagStore()->setTransver(
 				$edit->getPage(), $edit->getId(), $source->getId()
 			);
@@ -119,13 +135,15 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		parent::tearDown();
 	}
 
-	private function record( Stage $stage, array $verdicts, string $severity = 'high' ): void {
+	private function record(
+		Stage $stage, array $verdicts, string $severity = 'high', string $reason = 'Private reason'
+	): void {
 		$items = [];
 		$results = [];
 		foreach ( $verdicts as $code => $verdict ) {
 			$items += $this->contexts[$code];
 			$results[] = (object)[
-				'id' => count( $items ), 'verdict' => $verdict, 'severity' => $severity, 'reason' => 'Private reason',
+				'id' => count( $items ), 'verdict' => $verdict, 'severity' => $severity, 'reason' => $reason,
 			];
 		}
 		$response = ModelResponse::fromDecoded( count( $items ), (object)[ 'results' => $results ] );
@@ -136,8 +154,11 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 
 	public function testDisabledAndDenied(): void {
 		$this->assertNull( $this->queue()->page( $this->viewer() ) );
+		$this->assertNull( $this->queue()->detail( $this->viewer(), 1 ) );
 		$this->overrideConfigValue( 'TranslationQAReviewEnabled', true );
-		$this->assertNull( $this->queue()->page( $this->viewer() ) );
+		$this->assertTrue( $this->queue()->live );
+		$this->assertTrue( $this->queue()->canReview( $this->viewer() ) );
+		$this->assertNull( $this->queue()->detail( $this->viewer(), 1 ) );
 		$this->seed();
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
 		$viewer = $this->createStub( Authority::class );
@@ -146,6 +167,10 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertTrue( $this->queue()->canReview( $viewer ) );
 		$this->assertNull( $this->queue()->page( $viewer ) );
 		$this->assertNull( $this->queue()->page( $this->getTestUser()->getUser() ) );
+		$viewer = $this->createStub( Authority::class );
+		$viewer->method( 'isAllowed' )->willReturnOnConsecutiveCalls( true, false );
+		$this->assertTrue( $this->queue()->canReview( $viewer ) );
+		$this->assertNull( $this->queue()->detail( $viewer, array_key_first( $this->contexts['fi'] ) ) );
 	}
 
 	public function testDryRunDecisionsAreNeverListed(): void {
@@ -153,6 +178,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
 		$result = $this->queue()->page( $this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION );
 		$this->assertSame( [ 'items' => [], 'next' => null ], $result );
+		$this->assertNull( $this->queue()->detail( $this->viewer(), array_key_first( $this->contexts['fi'] ) ) );
 	}
 
 	public function testRestrictedRequestStaysHiddenWithPublicPages(): void {
@@ -163,6 +189,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 			->set( [ 'tqr_restricted' => $this->getDb()->timestamp( self::NOW ) ] )
 			->where( [ 'tqr_stage' => 'screening' ] )->caller( __METHOD__ )->execute();
 		$this->assertSame( [], $this->queue()->page( $this->viewer() )['items'] );
+		$this->assertNull( $this->queue()->detail( $this->viewer(), array_key_first( $this->contexts['fi'] ) ) );
 	}
 
 	public function testCurrentFindingsAndFilters(): void {
@@ -198,11 +225,15 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
 		$queue = $this->queue();
 		$this->assertSame( [], $queue->page( $this->viewer( $this->edits['sv']->getPageId() ) )['items'] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->assertNull( $queue->detail( $this->viewer( $this->edits['sv']->getPageId() ), $id ) );
 		$this->assertCount( 1, $queue->page( $this->viewer() )['items'] );
+		$this->assertNotNull( $queue->detail( $this->viewer(), $id ) );
 		$this->getDb()->newUpdateQueryBuilder()->update( 'revision' )
 			->set( [ 'rev_deleted' => RevisionRecord::DELETED_USER | RevisionRecord::DELETED_RESTRICTED ] )
 			->where( [ 'rev_id' => $this->edits['sv']->getId() ] )->caller( __METHOD__ )->execute();
 		$this->assertSame( [], $queue->page( $this->viewer() )['items'] );
+		$this->assertNull( $queue->detail( $this->viewer(), $id ) );
 	}
 
 	/** @dataProvider provideChangedPages */
@@ -211,8 +242,11 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ], 'low' );
 		$read = fn () => $this->queue()->page( $this->viewer(), DecisionDisposition::LOW_ISSUE )['items'];
 		$this->assertCount( 1, $read() );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
 		$this->editPage( "Message/$code", 'Changed' );
 		$this->assertSame( [], $read() );
+		$this->assertNull( $this->queue()->detail( $this->viewer(), $id ) );
 	}
 
 	public static function provideChangedPages(): array {
@@ -224,8 +258,12 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
 		$this->record( Stage::SCREENING, [ 'sv' => 'meaning' ] );
 		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax', 'sv' => 'meaning' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
+		$this->assertNull( $this->queue()->detail( $this->viewer( $this->edits['sv']->getPageId() ), $id ) );
 		$this->deletePage( 'Message/sv' );
 		$this->assertSame( [], $this->queue()->page( $this->viewer() )['items'] );
+		$this->assertNull( $this->queue()->detail( $this->viewer(), $id ) );
 	}
 
 	public function testPaginationSkipsStaleRowsWithoutLosingCursor(): void {
@@ -243,6 +281,79 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertCount( 1, $last['items'] );
 		$this->assertSame( 'fi', $last['items'][0]->candidate->language );
 		$this->assertNull( $last['next'] );
+	}
+
+	/** @covers \MediaWiki\Extension\TranslationQA\Scheduling\LiveWorker */
+	public function testLiveScreeningAndDrain(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi', 'sv' ], 'live' );
+		$services = $this->getServiceContainer();
+		$db = $this->getDb();
+		$calls = [];
+		$exchange = function ( array $op ) use ( &$calls ): object {
+			$calls[] = $op['action'];
+			if ( in_array( $op['action'], [ 'budget', 'submit' ], true ) ) {
+				$this->assertSame( 'test/model', $op['expectedModel'] );
+			}
+			if ( $op['action'] === 'submit' ) {
+				$this->assertCount( 1, $op['requests'] );
+			}
+			return (object)match ( $op['action'] ) {
+				'budget' => [ 'state' => 'ready' ],
+				'submit' => [ 'state' => 'accepted', 'batch' => 'batch_test' ],
+				'poll' => [
+					'state' => 'completed', 'batch' => 'batch_test',
+					'replies' => [ (object)[
+						'id' => $op['ids'][0], 'status' => 'response',
+						'response' => json_decode(
+							file_get_contents( __DIR__ . '/../fixtures/Evaluation/screening.json' )
+						),
+					] ],
+				],
+				'cleanup' => [ 'state' => 'deleted', 'batch' => 'batch_test' ],
+			};
+		};
+		$worker = static fn ( Settings $settings ) => new LiveWorker(
+			$db, $settings, $services->getService( 'TranslationQA.Discovery' ),
+			$services->getService( 'TranslationQA.Context' ), $exchange, static fn () => null
+		);
+		$off = $worker( new Settings( new \MediaWiki\Config\HashConfig( [
+			'TranslationQAMode' => 'off', 'TranslationQAScreeningModel' => '',
+			'TranslationQASettleSeconds' => 900, 'TranslationQABatchSize' => 2,
+		] ) ) );
+		$this->assertSame( 'disabled', $off->tick( self::NOW )['status'] );
+		$this->assertSame( [], $calls );
+		$recoveryWorker = $worker( $services->getService( 'TranslationQA.Settings' ) );
+		$config = new \MediaWiki\Config\HashConfig( [
+			'TranslationQAMode' => 'live', 'TranslationQAScreeningModel' => 'test/model',
+			'TranslationQASettleSeconds' => 900, 'TranslationQABatchSize' => 2,
+		] );
+		$active = $worker( new Settings( $config ) );
+		$now = self::NOW + 901;
+		$this->assertSame( 'accepted', $active->tick( $now )['dispatch'] );
+		$this->assertSame( 'poll', $recoveryWorker->tick( $now, 'show' )['recovery']['status'] );
+		$this->assertSame( 'processed', $recoveryWorker->tick( $now )['dispatch'] );
+		$this->assertSame( 'deleted', $recoveryWorker->tick( $now )['dispatch'] );
+		$this->assertSame( 'idle', $recoveryWorker->tick( $now )['dispatch'] );
+		$this->assertSame( [ 'budget', 'submit', 'poll', 'cleanup' ], $calls );
+		$report = ( new ScanReport( $db ) )->read( $now, 2, mode: 'live' );
+		$this->assertSame( 2, $report['operational']['stages']['screening']['requestItems'] );
+		$this->newSelectQueryBuilder()->select( 'tqr_model' )->from( 'tqa_request' )->assertFieldValue( 'test/model' );
+		$page = $this->specialPage();
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'unverified AI suggestions', $html );
+		$this->assertStringContainsString( 'Message/sv', $html );
+		$this->assertStringNotContainsString( 'Message/fi', $html );
+		$id = array_key_first( $this->contexts['sv'] );
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'unverified AI suggestions', $html );
+		$this->assertStringContainsString( 'test/model', $html );
+		$this->assertStringContainsString( 'Synthetic sv', $html );
+		$this->assertStringContainsString( 'The closing &lt;/em', $html );
+		$this->assertStringNotContainsString( '<qa-neighbor>', $html );
 	}
 
 	public function testSpecialPageDisabled(): void {
@@ -411,5 +522,262 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertStringContainsString( 'review queue could not be loaded', $html );
 		$this->assertStringNotContainsString( 'Private error', $html );
 		$this->assertStringNotContainsString( '<table', $html );
+	}
+
+	public function testDetailShowsScreeningAndConfirmationAndPreservesNavigation(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ], options: [ 'parent' => true ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ], reason: 'Screening reason' );
+		$id = array_key_first( $this->contexts['fi'] );
+		$filters = [ 'state' => 'needs-confirmation', 'language' => 'fi', 'group' => 'test',
+			'before' => (string)( $id + 1 ),
+		];
+		$page = $this->specialPage( $filters );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'View finding', $html );
+		$this->assertStringContainsString( 'item=' . $id, $html );
+		$this->assertStringContainsString( 'before=' . ( $id + 1 ), $html );
+		$this->assertStringNotContainsString( 'Screening reason', $html );
+
+		$page = $this->specialPage( $filters + [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$page->getOutput()->considerCacheSettingsFinal();
+		$this->assertFalse( $page->getOutput()->couldBePublicCached() );
+		$html = $page->getOutput()->getHTML();
+		foreach ( [
+			'Message/fi', 'Original', 'Synthetic fi', 'Synthetic documentation', 'Screening reason',
+			'Confirmation has not run', 'fixture', 'Syntax', 'High', 'Back to results',
+			'state=needs-confirmation', 'language=fi', 'group=test', 'before=' . ( $id + 1 ),
+			'action=edit', 'action=history', 'oldid=' . $this->edits['fi']->getParentId(),
+			'diff=' . $this->edits['fi']->getId(),
+			$this->edits['fi']->getUser( RevisionRecord::FOR_PUBLIC )->getName(),
+		] as $expected ) {
+			$this->assertStringContainsString( $expected, $html );
+		}
+		$this->assertSame( 1, preg_match( '/href="([^"]*)"[^>]*>Back to results<\/a>/', $html, $match ) );
+		$this->assertStringNotContainsString( 'item=', $match[1] );
+
+		$this->record( Stage::CONFIRMATION, [ 'fi' => 'meaning' ], reason: 'Confirmation reason' );
+		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_request' )
+			->set( [ 'tqr_model' => 'confirmation-model' ] )
+			->where( [ 'tqr_scan' => $this->scan, 'tqr_stage' => 'confirmation' ] )
+			->caller( __METHOD__ )->execute();
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		foreach ( [
+			'Screening reason', 'Confirmation reason', 'Syntax', 'Meaning', 'Verdicts differ',
+			'fixture', 'confirmation-model',
+		] as $expected ) {
+			$this->assertStringContainsString( $expected, $html );
+		}
+		$this->assertStringNotContainsString( 'Confirmation has not run', $html );
+	}
+
+	public function testDetailEscapesInputAndHandlesMissingDocumentationAndReason(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ], groupId: 'unsafe<script>', options: [
+			'source' => "Source <script>\n  second line",
+			'translations' => [ 'fi' => 'Translation <img src=x>' ],
+			'documentation' => null,
+		] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ], reason: str_repeat( 'x', 513 ) );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_request' )
+			->set( [ 'tqr_model' => '<model>' ] )->where( [ 'tqr_scan' => $this->scan ] )
+			->caller( __METHOD__ )->execute();
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$text = html_entity_decode( strip_tags( $html ) );
+		foreach ( [
+			"Source <script>\n  second line", 'Translation <img src=x>',
+			'unsafe<script>', '<model>', 'Explanation unavailable', 'Confirmation has not run',
+		] as $expected ) {
+			$this->assertStringContainsString( $expected, $text );
+		}
+		$this->assertStringNotContainsString( '<script>', $html );
+		$this->assertStringNotContainsString( '<img src=x>', $html );
+		$this->assertStringNotContainsString( 'Documentation provided to the model', $html );
+		$this->assertStringNotContainsString( 'Compare with previous revision', $html );
+
+		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_decision' )
+			->set( [ 'tqd_reason' => '<script>reason</script>' ] )
+			->where( [ 'tqd_verdict' => 'syntax' ] )->caller( __METHOD__ )->execute();
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( '<script>reason</script>', html_entity_decode( strip_tags( $html ) ) );
+		$this->assertStringNotContainsString( '<script>reason</script>', $html );
+	}
+
+	public function testDetailRejectsInvalidAndUnavailableIdsWithoutListing(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		foreach ( [
+			[ 'item' => '' ], [ 'item' => [ (string)$id ] ], [ 'item' => '0' ],
+			[ 'item' => '-1' ], [ 'item' => '+1' ], [ 'item' => '01' ], [ 'item' => '1.0' ],
+			[ 'item' => '999999999999999999999999999999999' ],
+			[ 'item' => (string)( $id + 100000 ) ],
+			[ 'item' => (string)$id, 'state' => [ 'candidate' ] ],
+			[ 'item' => (string)$id, 'before' => '-1' ],
+		] as $params ) {
+			$page = $this->specialPage( $params );
+			$page->execute( null );
+			$html = $page->getOutput()->getHTML();
+			$this->assertStringContainsString( 'This finding is unavailable.', $html );
+			$this->assertStringNotContainsString( '<table', $html );
+			$this->assertStringNotContainsString( '<form', $html );
+			$this->assertStringNotContainsString( 'Message/fi', $html );
+		}
+	}
+
+	public function testDirectDetailChecksPermissionAndSettings(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->assertNull( $this->queue()->detail( $this->getTestUser()->getUser(), $id ) );
+		$page = $this->specialPage( [ 'item' => (string)$id ], false );
+		try {
+			$page->execute( null );
+			$this->fail( 'Expected a permission error' );
+		} catch ( PermissionsError ) {
+			$page->getOutput()->considerCacheSettingsFinal();
+			$this->assertFalse( $page->getOutput()->couldBePublicCached() );
+		}
+		$this->assertStringNotContainsString( 'Synthetic fi', $page->getOutput()->getHTML() );
+
+		$this->overrideConfigValue( 'TranslationQAReviewEnabled', false );
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$this->assertStringContainsString( 'unavailable', $page->getOutput()->getHTML() );
+		$this->assertStringNotContainsString( 'Synthetic fi', $page->getOutput()->getHTML() );
+		$this->assertStringNotContainsString( '<table', $page->getOutput()->getHTML() );
+	}
+
+	/** @dataProvider provideNeighbourStages */
+	public function testDetailRejectsChangedNeighbourInEitherRequest( bool $confirmationNeighbour ): void {
+		$this->seed();
+		if ( $confirmationNeighbour ) {
+			$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+			$this->record( Stage::SCREENING, [ 'sv' => 'syntax' ] );
+		} else {
+			$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
+		}
+		$this->record( Stage::CONFIRMATION, $confirmationNeighbour
+			? [ 'fi' => 'meaning', 'sv' => 'syntax' ] : [ 'fi' => 'meaning' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
+		$this->editPage( 'Message/sv', 'Updated neighbour' );
+		$this->assertNull( $this->queue()->detail( $this->viewer(), $id ) );
+	}
+
+	public static function provideNeighbourStages(): array {
+		return [ 'screening' => [ false ], 'confirmation' => [ true ] ];
+	}
+
+	/** @dataProvider provideNeighbourStages */
+	public function testDetailRejectsChangedNeighbourFingerprint( bool $confirmationNeighbour ): void {
+		$this->seed();
+		if ( $confirmationNeighbour ) {
+			$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+			$this->record( Stage::SCREENING, [ 'sv' => 'syntax' ] );
+		} else {
+			$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
+		}
+		$this->record( Stage::CONFIRMATION, $confirmationNeighbour
+			? [ 'fi' => 'syntax', 'sv' => 'syntax' ] : [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
+		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_member' )
+			->set( [ 'tqm_fingerprint' => 'v1:changed' ] )
+			->where( [
+				'tqm_item' => array_key_first( $this->contexts['sv'] ),
+				'tqm_stage' => $confirmationNeighbour ? 'confirmation' : 'screening',
+			] )->caller( __METHOD__ )->execute();
+		$this->assertNull( $this->queue()->detail( $this->viewer(), $id ) );
+	}
+
+	/** @dataProvider provideNeighbourStages */
+	public function testDetailChecksSelectedFingerprintInBothStages( bool $confirmation ): void {
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$this->record( Stage::CONFIRMATION, [ 'fi' => 'meaning' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
+		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_member' )
+			->set( [ 'tqm_fingerprint' => 'v1:changed' ] )
+			->where( [ 'tqm_item' => $id, 'tqm_stage' => $confirmation ? 'confirmation' : 'screening' ] )
+			->caller( __METHOD__ )->execute();
+		$this->assertNull( $this->queue()->detail( $this->viewer(), $id ) );
+	}
+
+	public function testDetailUsesExpandedDocumentationAndChecksItsDependencies(): void {
+		$this->enableReviewer();
+		$template = $this->editPage( 'Template:Review fixture', 'Synthetic instruction' )->getNewRevision();
+		$this->seed( [ 'fi' ], options: [ 'documentation' => 'Before {{Review fixture}} after' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$detail = $this->queue()->detail( $this->viewer(), $id );
+		$this->assertNotNull( $detail );
+		$this->assertSame( 'Before Synthetic instruction after', $detail->context->input->fields()['documentation'] );
+		$this->assertContains( $template->getId(), $detail->context->revisionIds );
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'Before Synthetic instruction after', $html );
+		$this->assertStringNotContainsString( '{{Review fixture}}', $html );
+		$this->assertNull( $this->queue()->detail( $this->viewer( $template->getPageId() ), $id ) );
+	}
+
+	public function testDetailRejectsPurgedDecision(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_decision' )
+			->set( [ 'tqd_reason' => null, 'tqd_reason_purged' => $this->getDb()->timestamp( self::NOW ) ] )
+			->where( [ 'tqd_verdict' => 'syntax' ] )->caller( __METHOD__ )->execute();
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$this->assertStringContainsString( 'This finding is unavailable.', $page->getOutput()->getHTML() );
+		$this->assertStringNotContainsString( 'Synthetic fi', $page->getOutput()->getHTML() );
+	}
+
+	public function testDetailErrorsAreGeneric(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$reader = $this->createStub( RevisionDiscovery::class );
+		$reader->method( 'recheck' )->willThrowException( new RuntimeException( 'Private error' ) );
+		$this->setService( 'TranslationQA.Discovery', $reader );
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'This finding is unavailable.', $html );
+		$this->assertStringNotContainsString( 'Private error', $html );
+		$this->assertStringNotContainsString( '<table', $html );
+	}
+
+	public function testStaleDetailIsUnavailableWithoutListing(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->editPage( 'Message/en', 'Changed source' );
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'This finding is unavailable.', $html );
+		$this->assertStringNotContainsString( 'Message/fi', $html );
+		$this->assertStringNotContainsString( '<table', $html );
+		$this->assertStringNotContainsString( 'Private reason', $html );
 	}
 }

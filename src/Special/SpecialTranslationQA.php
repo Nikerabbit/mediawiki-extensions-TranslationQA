@@ -4,10 +4,13 @@ namespace MediaWiki\Extension\TranslationQA\Special;
 
 use MediaWiki\Extension\TranslationQA\Domain\Candidate;
 use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
+use MediaWiki\Extension\TranslationQA\Review\ReviewDetail;
 use MediaWiki\Extension\TranslationQA\Review\ReviewItem;
 use MediaWiki\Extension\TranslationQA\Review\ReviewQueue;
+use MediaWiki\Extension\TranslationQA\Review\ReviewStage;
 use MediaWiki\Html\Html;
 use MediaWiki\SpecialPage\SpecialPage;
+use MediaWiki\Title\Title;
 use Throwable;
 
 final class SpecialTranslationQA extends SpecialPage {
@@ -41,9 +44,20 @@ final class SpecialTranslationQA extends SpecialPage {
 		}
 
 		$out->addModuleStyles( 'ext.translationQA.review' );
+		$itemParam = $this->getRequest()->getValues( 'item' );
+		$isDetail = isset( $itemParam['item'] );
 		try {
 			$filters = $this->readFilters();
-			if ( $filters === null ) {
+			if ( $isDetail ) {
+				$id = $this->positiveId( $itemParam['item'] );
+				$detail = $filters !== null && $id !== null
+					? $this->queue->detail( $this->getAuthority(), $id ) : null;
+				if ( $filters === null || $detail === null ) {
+					$html = Html::element( 'p', [], $this->msg( 'translationqa-detail-unavailable' )->text() );
+				} else {
+					$html = $this->renderDetail( $filters, $detail );
+				}
+			} elseif ( $filters === null ) {
 				$html = Html::element( 'p', [ 'role' => 'alert' ], $this->msg( 'translationqa-invalid' )->text() );
 				$html .= $this->newestLink( [] );
 			} else {
@@ -56,7 +70,8 @@ final class SpecialTranslationQA extends SpecialPage {
 					: $this->renderQueue( $filters, $result );
 			}
 		} catch ( Throwable ) {
-			$html = Html::element( 'p', [], $this->msg( 'translationqa-error' )->text() );
+			$key = $isDetail ? 'translationqa-detail-unavailable' : 'translationqa-error';
+			$html = Html::element( 'p', [], $this->msg( $key )->text() );
 		}
 		$out->addHTML( $html );
 	}
@@ -66,7 +81,8 @@ final class SpecialTranslationQA extends SpecialPage {
 	 */
 	private function readFilters(): ?array {
 		$params = $this->getRequest()->getValues( 'state', 'language', 'group', 'before' );
-		$stateValue = $params['state'] ?? DecisionDisposition::CANDIDATE->value;
+		$default = $this->queue->live ? DecisionDisposition::NEEDS_CONFIRMATION : DecisionDisposition::CANDIDATE;
+		$stateValue = $params['state'] ?? $default->value;
 		$language = $params['language'] ?? '';
 		$group = $params['group'] ?? '';
 		$before = $params['before'] ?? null;
@@ -84,8 +100,8 @@ final class SpecialTranslationQA extends SpecialPage {
 		}
 		$cursor = null;
 		if ( $before !== null ) {
-			$cursor = (int)$before;
-			if ( $cursor < 1 || (string)$cursor !== $before ) {
+			$cursor = $this->positiveId( $before );
+			if ( $cursor === null ) {
 				return null;
 			}
 		}
@@ -95,6 +111,19 @@ final class SpecialTranslationQA extends SpecialPage {
 			'group' => $group === '' ? null : $group,
 			'before' => $cursor,
 		];
+	}
+
+	private function notice(): string {
+		$notice = $this->queue->live ? 'translationqa-live-notice' : 'translationqa-notice';
+		return Html::element( 'p', [], $this->msg( $notice )->text() );
+	}
+
+	private function positiveId( mixed $value ): ?int {
+		if ( !is_string( $value ) ) {
+			return null;
+		}
+		$id = (int)$value;
+		return $id > 0 && (string)$id === $value ? $id : null;
 	}
 
 	private function validFilter( string $value, int $maxBytes ): bool {
@@ -107,23 +136,21 @@ final class SpecialTranslationQA extends SpecialPage {
 	 * @param array{items:list<ReviewItem>,next:?int} $result
 	 */
 	private function renderQueue( array $filters, array $result ): string {
-		$html = Html::element( 'p', [], $this->msg( 'translationqa-notice' )->text() );
+		$html = $this->notice();
 		$html .= $this->filterForm( $filters );
 		if ( $result['items'] ) {
 			$html .= Html::rawElement(
-				'div', [ 'class' => 'mw-translationqa-results' ], $this->table( $result['items'] )
+				'div', [ 'class' => 'mw-translationqa-results' ], $this->table( $filters, $result['items'] )
 			);
 		} else {
 			$key = $result['next'] === null ? 'translationqa-empty' : 'translationqa-empty-more';
 			$html .= Html::element( 'p', [], $this->msg( $key )->text() );
 		}
-		$query = [
-			'state' => $filters['state']->value,
-			'language' => $filters['language'] ?? '',
-			'group' => $filters['group'] ?? '',
-		];
+		$query = $this->filterQuery( $filters );
 		if ( $filters['before'] !== null ) {
-			$html .= $this->newestLink( $query );
+			$newest = $query;
+			unset( $newest['before'] );
+			$html .= $this->newestLink( $newest );
 		}
 		if ( $result['next'] !== null ) {
 			$query['before'] = $result['next'];
@@ -172,10 +199,13 @@ final class SpecialTranslationQA extends SpecialPage {
 		);
 	}
 
-	/** @param list<ReviewItem> $items */
-	private function table( array $items ): string {
+	/**
+	 * @param array{state:DecisionDisposition,language:?string,group:?string,before:?int} $filters
+	 * @param list<ReviewItem> $items
+	 */
+	private function table( array $filters, array $items ): string {
 		$head = '';
-		foreach ( [ 'page', 'language', 'group', 'time', 'screening', 'confirmation' ] as $column ) {
+		foreach ( [ 'page', 'language', 'group', 'time', 'screening', 'confirmation', 'detail' ] as $column ) {
 			$head .= Html::element(
 				'th', [ 'scope' => 'col' ], $this->msg( 'translationqa-column-' . $column )->text()
 			);
@@ -206,6 +236,10 @@ final class SpecialTranslationQA extends SpecialPage {
 				);
 			}
 			$cells .= Html::rawElement( 'td', [], $confirmationHtml );
+			$query = $this->filterQuery( $filters ) + [ 'item' => $item->id ];
+			$cells .= Html::rawElement( 'td', [], Html::element( 'a', [
+				'href' => $this->getPageTitle()->getLocalURL( $query ),
+			], $this->msg( 'translationqa-view-finding' )->text() ) );
 			$rows .= Html::rawElement( 'tr', [], $cells );
 		}
 		return Html::rawElement(
@@ -213,6 +247,112 @@ final class SpecialTranslationQA extends SpecialPage {
 			Html::element( 'caption', [], $this->msg( 'translationqa-table-caption' )->text() ) .
 			Html::rawElement( 'thead', [], Html::rawElement( 'tr', [], $head ) ) .
 			Html::rawElement( 'tbody', [], $rows )
+		);
+	}
+
+	/** @param array{state:DecisionDisposition,language:?string,group:?string,before:?int} $filters */
+	private function filterQuery( array $filters ): array {
+		$query = [
+			'state' => $filters['state']->value,
+			'language' => $filters['language'] ?? '',
+			'group' => $filters['group'] ?? '',
+		];
+		if ( $filters['before'] !== null ) {
+			$query['before'] = $filters['before'];
+		}
+		return $query;
+	}
+
+	/** @param array{state:DecisionDisposition,language:?string,group:?string,before:?int} $filters */
+	private function renderDetail( array $filters, ReviewDetail $detail ): string {
+		$item = $detail->item;
+		$title = Title::newFromPageIdentity( $item->page );
+		$html = $this->notice();
+		$html .= Html::element( 'a', [
+			'href' => $this->getPageTitle()->getLocalURL( $this->filterQuery( $filters ) ),
+		], $this->msg( 'translationqa-back' )->text() );
+		$html .= Html::element( 'h2', [], $this->msg( 'translationqa-detail-heading' )->text() );
+		$metadata = $this->definition( 'translationqa-detail-page', $title->getPrefixedText() );
+		$metadata .= $this->definition( 'translationqa-detail-group', $item->candidate->groupId );
+		$metadata .= $this->definition( 'translationqa-detail-language', $item->candidate->language );
+		$metadata .= $this->definition(
+			'translationqa-detail-author', $detail->author ?? $this->msg( 'translationqa-author-unavailable' )->text()
+		);
+		$metadata .= $this->definition( 'translationqa-detail-time', $this->getLanguage()->userTimeAndDate(
+			wfTimestamp( TS_MW, $item->candidate->edit->timestamp ), $this->getUser()
+		) );
+		$html .= Html::rawElement( 'dl', [], $metadata );
+		$links = [];
+		foreach ( [ 'edit' => [ 'action' => 'edit' ], 'history' => [ 'action' => 'history' ] ] as $name => $query ) {
+			$links[] = Html::element( 'a', [ 'href' => $title->getLocalURL( $query ) ],
+				$this->msg( 'translationqa-link-' . $name )->text() );
+		}
+		if ( $detail->parentId !== null ) {
+			$links[] = Html::element( 'a', [
+				'href' => $title->getLocalURL( [
+					'oldid' => $detail->parentId, 'diff' => $item->candidate->edit->revisionId,
+				] ),
+			], $this->msg( 'translationqa-link-diff' )->text() );
+		}
+		$html .= Html::rawElement( 'p', [], implode( ' | ', $links ) );
+		$fields = $detail->context->input->fields();
+		$html .= Html::rawElement( 'div', [ 'class' => 'mw-translationqa-context' ],
+			$this->textSection( 'translationqa-source', $fields['source'], $fields['sourceLanguage'] ) .
+			$this->textSection( 'translationqa-translation', $fields['translation'], $fields['language'] )
+		);
+		if ( isset( $fields['documentation'] ) ) {
+			$html .= $this->textSection( 'translationqa-documentation', $fields['documentation'] );
+		}
+		$confirmation = $detail->confirmation;
+		if ( $confirmation && $detail->screening->verdict !== $confirmation->verdict ) {
+			$html .= Html::element( 'p', [], $this->msg( 'translationqa-disagreement' )->text() );
+		}
+		$html .= $this->stageSection( 'screening', $detail->screening );
+		if ( $confirmation ) {
+			$html .= $this->stageSection( 'confirmation', $confirmation );
+		} else {
+			$html .= Html::element( 'h2', [], $this->msg( 'translationqa-stage-confirmation' )->text() );
+			$html .= Html::element( 'p', [], $this->msg( 'translationqa-not-confirmed' )->text() );
+		}
+		return $html;
+	}
+
+	private function definition( string $label, string $value ): string {
+		return Html::element( 'dt', [], $this->msg( $label )->text() ) .
+			Html::rawElement( 'dd', [], Html::element( 'bdi', [ 'dir' => 'auto' ], $value ) );
+	}
+
+	private function textSection(
+		string $label, string $text, ?string $language = null, string $heading = 'h2'
+	): string {
+		$attributes = [ 'dir' => 'auto' ];
+		if ( $language !== null ) {
+			$attributes['lang'] = $language;
+		}
+		return Html::rawElement( 'section', [],
+			Html::element( $heading, [], $this->msg( $label )->text() ) .
+			Html::rawElement( 'pre', [ 'class' => 'mw-translationqa-text' ],
+				Html::element( 'bdi', $attributes, $text ) )
+		);
+	}
+
+	private function stageSection( string $name, ReviewStage $stage ): string {
+		$metadata = $this->definition( 'translationqa-model', $stage->model );
+		$metadata .= $this->definition(
+			'translationqa-verdict', $this->msg( 'translationqa-verdict-' . $stage->verdict->value )->text()
+		);
+		$metadata .= $this->definition(
+			'translationqa-severity', $this->msg( 'translationqa-severity-' . $stage->severity->value )->text()
+		);
+		return Html::rawElement( 'section', [],
+			Html::element( 'h2', [], $this->msg( 'translationqa-stage-' . $name )->text() ) .
+			Html::rawElement( 'dl', [], $metadata ) .
+			$this->textSection(
+				'translationqa-explanation',
+				$stage->reason !== null && $stage->reason !== ''
+					? $stage->reason : $this->msg( 'translationqa-explanation-unavailable' )->text(),
+				heading: 'h3'
+			)
 		);
 	}
 

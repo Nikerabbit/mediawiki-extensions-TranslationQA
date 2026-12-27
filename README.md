@@ -101,23 +101,26 @@ breakdown remain available without `--fixture`.
 ## Administrator review
 
 The read-only `TranslationQA.ReviewQueue` service is disabled by default.
-For development on a disposable wiki, enable dry-run mode and set
+Review can remain enabled while processing is off. To enable it, set
 `$wgTranslationQAReviewEnabled = true;`. Grant `translationqa-review` only
 to the intended administrator group in site configuration. The extension
 grants it to no group. Ordinary translation review permissions do not
 provide access.
 
-Only the synthetic fixture scan supplies findings at this stage. The
+In dry-run mode the queue reads only synthetic fixtures. The
 ordinary dry run never produces model decisions. The integration tests
 create real local message pages and synthetic decisions. The transport
 simulator alone does not create reviewable wiki revisions.
 
 With both settings enabled, authorized administrators can visit
-`Special:TranslationQA`. It displays synthetic, unverified suggestions and
+`Special:TranslationQA`. In live mode it opens on unverified screening findings awaiting human review. It
 provides exact language and group filters and cursor-based navigation. Each
 row represents one translation revision. Several revisions can share a
-source defect. The page lists verdicts and links to translation pages.
-Explanations, translation text and review actions are outside this first view.
+source defect. The compact list links to a read-only finding detail with the
+validated model inputs, separate decisions and available explanations. Detail
+links preserve the filters and cursor for the return to the queue. Edit, history
+and revision comparison links use ordinary MediaWiki page actions. The extension adds no
+review actions.
 
 Call `page()` with the current authority on each request. By default it
 lists confirmed candidates. Separate views cover screening findings
@@ -131,8 +134,11 @@ A disabled or unauthorized query returns null. A visible item requires
 current public and reviewer access to every original revision across both
 requests, including neighbouring inputs. The service rechecks eligibility,
 source and translation revisions, documentation and model input fingerprints.
-It returns metadata and verdicts only. Never share or cache results across
-viewers. Reading the queue does not change the stored decisions.
+The list returns metadata and verdicts only. A direct `detail()` lookup checks
+the same access and freshness conditions and rechecks every neighbouring input
+in both requests before returning the validated context and stored decisions.
+A stale neighbour can therefore make a listed finding unavailable. Never share
+or cache results across viewers. Reading review pages does not change decisions.
 
 ## Comparing documentation
 

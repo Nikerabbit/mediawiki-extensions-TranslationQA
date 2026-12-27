@@ -10,16 +10,20 @@ use MediaWiki\Extension\TranslationQA\Domain\PreparedContext;
 use MediaWiki\Extension\TranslationQA\Domain\RevisionDiscovery;
 use MediaWiki\Extension\TranslationQA\Domain\Stage;
 use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
+use MediaWiki\Extension\TranslationQA\Evaluation\Severity;
 use MediaWiki\Extension\TranslationQA\Evaluation\Verdict;
 use MediaWiki\Extension\TranslationQA\Storage\ScanStore;
 use MediaWiki\Page\PageIdentityValue;
 use MediaWiki\Permissions\Authority;
+use MediaWiki\Revision\RevisionLookup;
+use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\User\UserFactory;
 use Wikimedia\Rdbms\IConnectionProvider;
+use Wikimedia\Rdbms\IDBAccessObject;
 use Wikimedia\Rdbms\IReadableDatabase;
 use Wikimedia\Rdbms\SelectQueryBuilder;
 
-/** Read-only. Only the fixture scan has decisions during the offline milestone. */
+/** Read-only. Keep live and synthetic findings separate. */
 final readonly class ReviewQueue {
 	public const RIGHT = 'translationqa-review';
 	public const STATES = [
@@ -36,6 +40,8 @@ final readonly class ReviewQueue {
 		private UserFactory $users,
 		private RevisionDiscovery $reader,
 		private ContextBuilder $context,
+		private RevisionLookup $revisions,
+		public bool $live = false,
 	) {
 	}
 
@@ -66,11 +72,7 @@ final readonly class ReviewQueue {
 		}
 
 		$db = $this->connections->getPrimaryDatabase();
-		$query = $db->newSelectQueryBuilder()->select( [
-			'tqi_id', 'tqi_page', 'tqi_translation_rev', 'tqi_source_rev', 'tqi_documentation_rev',
-			'tqi_edit_timestamp', 'tqi_group', 'tqi_source_lang', 'tqi_target_lang', 'tqi_scan',
-		] )->from( 'tqa_item' )->join( 'tqa_scan', null, 'tqs_id = tqi_scan' )
-			->where( [ 'tqs_mode' => 'fixture', 'tqi_state' => $state->value ] )
+		$query = $this->itemQuery( $db )->andWhere( [ 'tqi_state' => $state->value ] )
 			->orderBy( 'tqi_id', SelectQueryBuilder::SORT_DESC )->limit( self::PAGE_SIZE + 1 );
 		if ( $language !== null ) {
 			$query->andWhere( [ 'tqi_target_lang' => $language ] );
@@ -87,27 +89,57 @@ final readonly class ReviewQueue {
 			array_pop( $rows );
 			$next = (int)end( $rows )->tqi_id;
 		}
-		$items = $rows ? $this->visibleItems( $db, $viewer, $state, $rows ) : [];
+		/** @var list<ReviewItem> $items */
+		$items = $rows ? $this->visibleItems( $db, $viewer, $rows ) : [];
 		return [ 'items' => $items, 'next' => $next ];
+	}
+
+	/** Return only a currently reviewable finding, without revealing why one is unavailable. */
+	public function detail( Authority $viewer, int $id ): ?ReviewDetail {
+		if ( !$this->canReview( $viewer ) || $id < 1 ) {
+			return null;
+		}
+		$db = $this->connections->getPrimaryDatabase();
+		$row = $this->itemQuery( $db )->andWhere( [
+			'tqi_id' => $id,
+			'tqi_state' => array_map( static fn ( DecisionDisposition $state ) => $state->value, self::STATES ),
+		] )->caller( __METHOD__ )->fetchRow();
+		if ( !$row ) {
+			return null;
+		}
+		$result = $this->visibleItems( $db, $viewer, [ $row ], true )[0] ?? null;
+		return $result instanceof ReviewDetail ? $result : null;
+	}
+
+	/** Keep scan selection shared by the queue and direct lookups. */
+	private function itemQuery( IReadableDatabase $db ): SelectQueryBuilder {
+		return $db->newSelectQueryBuilder()->select( [
+			'tqi_id', 'tqi_page', 'tqi_translation_rev', 'tqi_source_rev', 'tqi_documentation_rev',
+			'tqi_edit_timestamp', 'tqi_group', 'tqi_source_lang', 'tqi_target_lang', 'tqi_scan', 'tqi_state',
+		] )->from( 'tqa_item' )->join( 'tqa_scan', null, 'tqs_id = tqi_scan' )
+			->where( [ 'tqs_mode' => $this->live ? 'live' : 'fixture' ] );
 	}
 
 	/**
 	 * @param IReadableDatabase $db
 	 * @param Authority $viewer
-	 * @param DecisionDisposition $state
 	 * @param list<\stdClass> $rows
-	 * @return list<ReviewItem>
+	 * @param bool $detail Load stored decision details only for a direct lookup
+	 * @return list<ReviewItem|ReviewDetail>
 	 */
 	private function visibleItems(
-		IReadableDatabase $db, Authority $viewer, DecisionDisposition $state, array $rows
+		IReadableDatabase $db, Authority $viewer, array $rows, bool $detail = false
 	): array {
-		$members = $db->newSelectQueryBuilder()->select( [
+		$query = $db->newSelectQueryBuilder()->select( [
 			'tqm_item', 'tqm_stage', 'tqm_fingerprint', 'tqr_stage', 'tqr_id', 'tqr_scan',
 			'tqr_state', 'tqr_restricted', 'tqd_verdict', 'tqd_reason_purged',
 		] )->from( 'tqa_member' )->join( 'tqa_request', null, 'tqr_id = tqm_request' )
 			->leftJoin( 'tqa_decision', null, 'tqd_member = tqm_id' )
-			->where( [ 'tqm_item' => array_column( $rows, 'tqi_id' ) ] )
-			->caller( __METHOD__ )->fetchResultSet();
+			->where( [ 'tqm_item' => array_column( $rows, 'tqi_id' ) ] );
+		if ( $detail ) {
+			$query->select( [ 'tqr_model', 'tqd_severity', 'tqd_reason' ] );
+		}
+		$members = $query->caller( __METHOD__ )->fetchResultSet();
 		$byItem = [];
 		$requests = [];
 		foreach ( $members as $member ) {
@@ -135,7 +167,7 @@ final readonly class ReviewQueue {
 			}
 			$screening = $verdicts[Stage::SCREENING->value] ?? null;
 			$confirmation = $verdicts[Stage::CONFIRMATION->value] ?? null;
-			if ( !$screening || ( $state === DecisionDisposition::CANDIDATE && !$confirmation ) ) {
+			if ( !$screening || ( $row->tqi_state === DecisionDisposition::CANDIDATE->value && !$confirmation ) ) {
 				continue;
 			}
 			$candidate = ScanStore::candidateFromRow( $row );
@@ -157,12 +189,86 @@ final readonly class ReviewQueue {
 					continue 2;
 				}
 			}
-			$items[] = new ReviewItem(
+			$item = new ReviewItem(
 				(int)$row->tqi_id, $dependencies[$stages[0]->tqr_id][$candidate->edit->revisionId],
 				$candidate, $screening, $confirmation
 			);
+			if ( !$detail ) {
+				$items[] = $item;
+				continue;
+			}
+			if ( !$this->currentNeighbours( $db, $stages, $dependencies, $item->id ) ) {
+				continue;
+			}
+			$decisions = [];
+			foreach ( $stages as $member ) {
+				$severity = Severity::tryFrom( $member->tqd_severity ?? '' );
+				if ( !$severity || !is_string( $member->tqr_model ) ) {
+					continue 2;
+				}
+				$decisions[$member->tqm_stage] = new ReviewStage(
+					$member->tqr_model, $verdicts[$member->tqm_stage], $severity, $member->tqd_reason
+				);
+			}
+			$revision = $this->revisions->getRevisionById( $candidate->edit->revisionId, IDBAccessObject::READ_LATEST );
+			if ( !$revision || $revision->getPageId() !== $candidate->pageId || $revision->getVisibility() !== 0 ) {
+				continue;
+			}
+			$items[] = new ReviewDetail(
+				$item, $current, $decisions[Stage::SCREENING->value],
+				$decisions[Stage::CONFIRMATION->value] ?? null,
+				$revision->getUser( RevisionRecord::FOR_PUBLIC )?->getName(),
+				$revision->getParentId() ?: null
+			);
 		}
 		return $items;
+	}
+
+	/**
+	 * The selected item was checked above. Rebuild the other inputs in both requests.
+	 * @param IReadableDatabase $db
+	 * @param list<\stdClass> $stages
+	 * @param array<int,array<int,PageIdentityValue>> $dependencies
+	 * @param int $selected
+	 */
+	private function currentNeighbours(
+		IReadableDatabase $db, array $stages, array $dependencies, int $selected
+	): bool {
+		$requestIds = array_column( $stages, 'tqr_id' );
+		$rows = $db->newSelectQueryBuilder()->select( [
+			'tqm_request', 'tqm_stage', 'tqm_fingerprint',
+			'tqi_id', 'tqi_page', 'tqi_translation_rev', 'tqi_source_rev', 'tqi_documentation_rev',
+			'tqi_edit_timestamp', 'tqi_group', 'tqi_source_lang', 'tqi_target_lang', 'tqi_scan',
+			'tqr_scan', 'tqr_stage',
+		] )->from( 'tqa_member' )->join( 'tqa_request', null, 'tqr_id = tqm_request' )
+			->leftJoin( 'tqa_item', null, 'tqi_id = tqm_item' )
+			->where( [ 'tqm_request' => $requestIds ] )->caller( __METHOD__ )->fetchResultSet();
+		$seen = [];
+		foreach ( $rows as $row ) {
+			if ( $row->tqi_id === null || $row->tqi_scan !== $row->tqr_scan ||
+				$row->tqm_stage !== $row->tqr_stage || empty( $dependencies[$row->tqm_request] )
+			) {
+				return false;
+			}
+			$seen[$row->tqm_request] = true;
+			if ( (int)$row->tqi_id === $selected ) {
+				continue;
+			}
+			$candidate = ScanStore::candidateFromRow( $row );
+			if ( $this->reader->recheck( $candidate ) instanceof Exclusion ) {
+				return false;
+			}
+			$current = $this->context->prepare( $candidate );
+			if ( !$current instanceof PreparedContext ||
+				$current->documentationRevisionId !== ( $row->tqi_documentation_rev === null
+					? null : (int)$row->tqi_documentation_rev ) ||
+				$current->input->fingerprint() !== $row->tqm_fingerprint ||
+				array_diff( $current->revisionIds, array_keys( $dependencies[$row->tqm_request] ) )
+			) {
+				return false;
+			}
+		}
+		return count( $seen ) === count( array_unique( $requestIds ) );
 	}
 
 	/**
