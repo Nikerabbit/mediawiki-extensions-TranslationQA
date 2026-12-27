@@ -33,7 +33,7 @@ final readonly class BatchDispatcher {
 
 	public function tick( int $scan, int $now, int $size, ?Settings $live = null ): string {
 		$store = new RequestStore( $this->db );
-		if ( ( $live && ( $live->mode !== 'live' || !$this->discover ) ) ||
+		if ( ( $live && ( !$live->usesLiveQueue() || !$this->discover ) ) ||
 			!$store->isScan( $scan, $live ? 'live' : 'fixture' )
 		) {
 			return 'disabled';
@@ -49,6 +49,9 @@ final readonly class BatchDispatcher {
 			}
 			if ( count( $store->ready( $scan, Stage::SCREENING, $now, $size ) ) < $size ) {
 				return 'idle';
+			}
+			if ( $live && $live->mode !== 'live' ) {
+				return 'ready';
 			}
 			$policy = [ 'expectedModel' => $live?->screeningModel ?? 'synthetic/model' ];
 			$budget = $this->call( [ 'action' => 'budget' ] + $policy );

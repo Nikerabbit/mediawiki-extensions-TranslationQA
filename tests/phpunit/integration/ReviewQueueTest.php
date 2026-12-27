@@ -323,20 +323,22 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		] ) ) );
 		$this->assertSame( 'disabled', $off->tick( self::NOW )['status'] );
 		$this->assertSame( [], $calls );
-		$recoveryWorker = $worker( $services->getService( 'TranslationQA.Settings' ) );
+		$active = $worker( $services->getService( 'TranslationQA.Settings' ) );
 		$config = new \MediaWiki\Config\HashConfig( [
-			'TranslationQAMode' => 'live', 'TranslationQAScreeningModel' => 'test/model',
+			'TranslationQAMode' => 'collect', 'TranslationQAScreeningModel' => 'test/model',
 			'TranslationQASettleSeconds' => 900, 'TranslationQABatchSize' => 2,
 		] );
-		$active = $worker( new Settings( $config ) );
+		$recoveryWorker = $worker( new Settings( $config ) );
 		$now = self::NOW + 901;
+		$this->assertSame( 'ready', $recoveryWorker->tick( $now )['dispatch'] );
+		$this->assertSame( [], $calls );
 		$this->assertSame( 'accepted', $active->tick( $now )['dispatch'] );
 		$this->assertSame( 'poll', $recoveryWorker->tick( $now, 'show' )['recovery']['status'] );
 		$this->assertSame( 'processed', $recoveryWorker->tick( $now )['dispatch'] );
 		$this->assertSame( 'deleted', $recoveryWorker->tick( $now )['dispatch'] );
 		$this->assertSame( 'idle', $recoveryWorker->tick( $now )['dispatch'] );
 		$this->assertSame( [ 'budget', 'submit', 'poll', 'cleanup' ], $calls );
-		$report = ( new ScanReport( $db ) )->read( $now, 2, mode: 'live' );
+		$report = ( new ScanReport( $db ) )->read( $now, 2, mode: 'collect' );
 		$this->assertSame( 2, $report['operational']['stages']['screening']['requestItems'] );
 		$this->newSelectQueryBuilder()->select( 'tqr_model' )->from( 'tqa_request' )->assertFieldValue( 'test/model' );
 		$page = $this->specialPage();

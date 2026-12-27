@@ -32,8 +32,8 @@ final readonly class LiveWorker {
 	public function tick(
 		int $now, ?string $recover = null, string $expect = '', string $batch = '', array $ids = []
 	): array {
-		$result = [ 'mode' => 'live' ];
-		if ( $this->settings->mode !== 'live' ) {
+		$result = [ 'mode' => $this->settings->mode ];
+		if ( !$this->settings->usesLiveQueue() ) {
 			return $result + [ 'status' => 'disabled' ];
 		}
 		$lock = 'TranslationQA:' . sha1( $this->db->getDomainID() );

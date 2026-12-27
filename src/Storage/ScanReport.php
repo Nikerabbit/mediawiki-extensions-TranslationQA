@@ -40,7 +40,7 @@ final readonly class ScanReport {
 	): array {
 		$mode = $fixture ? 'fixture' : $mode;
 		$row = $this->db->newSelectQueryBuilder()->select( '*' )->from( 'tqa_scan' )
-			->where( [ 'tqs_mode' => $mode ] )->caller( __METHOD__ )->fetchRow();
+			->where( [ 'tqs_mode' => $mode === 'collect' ? 'live' : $mode ] )->caller( __METHOD__ )->fetchRow();
 		if ( !$row ) {
 			return [ 'mode' => $mode, 'status' => 'no-run' ];
 		}

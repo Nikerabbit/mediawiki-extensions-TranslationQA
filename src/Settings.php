@@ -15,13 +15,13 @@ final readonly class Settings {
 
 	public function __construct( Config $config ) {
 		$mode = $config->get( 'TranslationQAMode' );
-		if ( !in_array( $mode, [ 'off', 'dry-run', 'live' ], true ) ) {
+		if ( !in_array( $mode, [ 'off', 'dry-run', 'collect', 'live' ], true ) ) {
 			throw new InvalidArgumentException( 'Unsupported TranslationQA mode' );
 		}
 		$this->mode = $mode;
 		$model = $config->get( 'TranslationQAScreeningModel' );
 		if ( !is_string( $model ) || strlen( $model ) > 128 ||
-			( $mode === 'live' && !preg_match( '~^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:-]+$~D', $model ) )
+			( $this->usesLiveQueue() && !preg_match( '~^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:-]+$~D', $model ) )
 		) {
 			throw new InvalidArgumentException( 'Invalid screening model' );
 		}
@@ -31,6 +31,10 @@ final readonly class Settings {
 		if ( $this->batchSize > ModelRequest::MAX_ITEMS ) {
 			throw new InvalidArgumentException( 'Batch size exceeds model request capacity' );
 		}
+	}
+
+	public function usesLiveQueue(): bool {
+		return $this->mode === 'collect' || $this->mode === 'live';
 	}
 
 	private static function positive( Config $config, string $key ): int {

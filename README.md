@@ -37,6 +37,11 @@ To enable dry-run processing, set the following in LocalSettings.php.
 $wgTranslationQAMode = 'dry-run';
 ```
 
+Modes `collect` and `live` share a queue. Both discover edits, poll outstanding
+batches and clean up completed work. Only `live` submits new batches. Switching
+back to `collect` takes effect on the next invocation. Work accumulated during
+collection is eligible for submission when live processing resumes.
+
 The worker resumes its saved window after interruption or off mode. Switching
 to `off` stops processing. The report is read-only and returns
 `no-run` before the first tick. A busy worker, invalid configuration or
@@ -48,7 +53,7 @@ preserves an unfinished window and resumes the ready queue.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `$wgTranslationQAMode` | `'off'` | Choose `off`, `dry-run` or `live` |
+| `$wgTranslationQAMode` | `'off'` | Choose `off`, `dry-run`, `collect` or `live` |
 | `$wgTranslationQAScreeningModel` | `''` | Exact provider/model ID required for live screening |
 | `$wgTranslationQAReviewEnabled` | false | Enable the restricted administrator queue |
 | `$wgTranslationQASettleSeconds` | 900 | Wait 15 minutes after the latest edit by default |

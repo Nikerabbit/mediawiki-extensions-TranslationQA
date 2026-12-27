@@ -47,7 +47,7 @@ final class Worker extends Maintenance {
 			) ) {
 				return false;
 			}
-			if ( $settings->mode === 'live' ) {
+			if ( $settings->usesLiveQueue() ) {
 				$worker = new LiveWorker(
 					$this->getPrimaryDB(), $settings, $reader, $context,
 					( new GatewayClient() )->exchange( ... ), fn () => $this->commitTransactionRound( self::class )
