@@ -117,10 +117,14 @@ ordinary dry run never produces model decisions. The integration tests
 create real local message pages and synthetic decisions. The transport
 simulator alone does not create reviewable wiki revisions.
 
-With both settings enabled, authorized administrators can visit
-`Special:TranslationQA`. In live mode it opens on unverified screening findings awaiting human review. It
-provides exact language and group filters and cursor-based navigation. Each
-row represents one translation revision. Several revisions can share a
+Authorized administrators can visit `Special:TranslationQA`. In live mode
+it opens on unverified screening findings awaiting human review. The list
+supports exact language, message group and translator username filters.
+The translator filter uses the public author of the evaluated revision.
+An unknown username returns no matches. Filters persist across pages and
+finding details.
+
+Each row represents one translation revision. Several revisions can share a
 source defect. The compact list links to a read-only finding detail with the
 validated model inputs, separate decisions and available explanations. Detail
 links preserve the filters and cursor for the return to the queue. Edit, history

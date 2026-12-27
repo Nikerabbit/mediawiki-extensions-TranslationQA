@@ -2,6 +2,7 @@
 
 namespace MediaWiki\Extension\TranslationQA\Special;
 
+use InvalidArgumentException;
 use MediaWiki\Extension\TranslationQA\Domain\Candidate;
 use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
 use MediaWiki\Extension\TranslationQA\Review\ReviewDetail;
@@ -63,7 +64,7 @@ final class SpecialTranslationQA extends SpecialPage {
 			} else {
 				$result = $this->queue->page(
 					$this->getAuthority(), $filters['state'], $filters['language'],
-					$filters['group'], $filters['before']
+					$filters['group'], $filters['before'], $filters['translator']
 				);
 				$html = $result === null
 					? Html::element( 'p', [], $this->msg( 'translationqa-unavailable' )->text() )
@@ -77,16 +78,18 @@ final class SpecialTranslationQA extends SpecialPage {
 	}
 
 	/**
-	 * @return array{state:DecisionDisposition,language:?string,group:?string,before:?int}|null
+	 * @return array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int}|null
 	 */
 	private function readFilters(): ?array {
-		$params = $this->getRequest()->getValues( 'state', 'language', 'group', 'before' );
+		$params = $this->getRequest()->getValues( 'state', 'language', 'group', 'translator', 'before' );
 		$default = $this->queue->live ? DecisionDisposition::NEEDS_CONFIRMATION : DecisionDisposition::CANDIDATE;
 		$stateValue = $params['state'] ?? $default->value;
 		$language = $params['language'] ?? '';
 		$group = $params['group'] ?? '';
+		$translator = $params['translator'] ?? '';
 		$before = $params['before'] ?? null;
 		if ( !is_string( $stateValue ) || !is_string( $language ) || !is_string( $group ) ||
+			!is_string( $translator ) ||
 			( $before !== null && !is_string( $before ) )
 		) {
 			return null;
@@ -94,8 +97,14 @@ final class SpecialTranslationQA extends SpecialPage {
 		$state = DecisionDisposition::tryFrom( $stateValue );
 		if ( !$state || !in_array( $state, ReviewQueue::STATES, true ) ||
 			!$this->validFilter( $language, Candidate::LANGUAGE_BYTES ) ||
-			!$this->validFilter( $group, Candidate::GROUP_BYTES )
+			!$this->validFilter( $group, Candidate::GROUP_BYTES ) ||
+			!$this->validFilter( $translator, 255 )
 		) {
+			return null;
+		}
+		try {
+			$translator = $translator === '' ? null : $this->queue->normalizeTranslator( $translator );
+		} catch ( InvalidArgumentException ) {
 			return null;
 		}
 		$cursor = null;
@@ -109,6 +118,7 @@ final class SpecialTranslationQA extends SpecialPage {
 			'state' => $state,
 			'language' => $language === '' ? null : $language,
 			'group' => $group === '' ? null : $group,
+			'translator' => $translator,
 			'before' => $cursor,
 		];
 	}
@@ -132,7 +142,7 @@ final class SpecialTranslationQA extends SpecialPage {
 	}
 
 	/**
-	 * @param array{state:DecisionDisposition,language:?string,group:?string,before:?int} $filters
+	 * @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters
 	 * @param array{items:list<ReviewItem>,next:?int} $result
 	 */
 	private function renderQueue( array $filters, array $result ): string {
@@ -222,7 +232,7 @@ final class SpecialTranslationQA extends SpecialPage {
 		], $html );
 	}
 
-	/** @param array{state:DecisionDisposition,language:?string,group:?string,before:?int} $filters */
+	/** @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters */
 	private function filterForm( array $filters ): string {
 		$options = '';
 		foreach ( ReviewQueue::STATES as $state ) {
@@ -239,7 +249,8 @@ final class SpecialTranslationQA extends SpecialPage {
 			Html::element( 'span', [], $this->msg( 'translationqa-state' )->text() ) .
 			Html::rawElement( 'select', [ 'name' => 'state' ], $options )
 		);
-		foreach ( [ 'language' => Candidate::LANGUAGE_BYTES, 'group' => Candidate::GROUP_BYTES ] as $name => $limit ) {
+		$limits = [ 'language' => Candidate::LANGUAGE_BYTES, 'group' => Candidate::GROUP_BYTES, 'translator' => 255 ];
+		foreach ( $limits as $name => $limit ) {
 			$input = Html::input( $name, $filters[$name] ?? '', 'text', [
 				'class' => 'cdx-text-input__input', 'maxlength' => $limit, 'dir' => 'auto',
 			] );
@@ -260,7 +271,7 @@ final class SpecialTranslationQA extends SpecialPage {
 	}
 
 	/**
-	 * @param array{state:DecisionDisposition,language:?string,group:?string,before:?int} $filters
+	 * @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters
 	 * @param list<ReviewItem> $items
 	 */
 	private function table( array $filters, array $items ): string {
@@ -310,12 +321,13 @@ final class SpecialTranslationQA extends SpecialPage {
 		);
 	}
 
-	/** @param array{state:DecisionDisposition,language:?string,group:?string,before:?int} $filters */
+	/** @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters */
 	private function filterQuery( array $filters ): array {
 		$query = [
 			'state' => $filters['state']->value,
 			'language' => $filters['language'] ?? '',
 			'group' => $filters['group'] ?? '',
+			'translator' => $filters['translator'] ?? '',
 		];
 		if ( $filters['before'] !== null ) {
 			$query['before'] = $filters['before'];
@@ -323,7 +335,7 @@ final class SpecialTranslationQA extends SpecialPage {
 		return $query;
 	}
 
-	/** @param array{state:DecisionDisposition,language:?string,group:?string,before:?int} $filters */
+	/** @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters */
 	private function renderDetail( array $filters, ReviewDetail $detail ): string {
 		$item = $detail->item;
 		$title = Title::newFromPageIdentity( $item->page );

@@ -34,6 +34,7 @@
 	"translationqa-state-source-issue": "Finding state: issues in the source message.",
 	"translationqa-state-low-issue": "Finding state: low-severity issues.",
 	"translationqa-language": "Label for an exact target language code filter.",
+	"translationqa-translator": "Label for an exact translator username filter. The value is normalized to an existing MediaWiki username; no fuzzy matching is performed.",
 	"translationqa-group": "Label for an exact message group identifier filter.",
 	"translationqa-filter": "Button to apply review queue filters.",
 	"translationqa-table-caption": "Caption for the current review queue findings table.",

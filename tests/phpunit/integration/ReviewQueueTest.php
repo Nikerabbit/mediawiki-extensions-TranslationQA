@@ -108,7 +108,8 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 				$this->editPage( "Message/$code", 'Earlier synthetic translation' );
 			}
 			$edit = $this->editPage(
-				"Message/$code", $options['translations'][$code] ?? "Synthetic $code"
+				"Message/$code", $options['translations'][$code] ?? "Synthetic $code",
+				performer: $options['authors'][$code] ?? null
 			)->getNewRevision();
 			TranslateServices::getInstance()->getRevTagStore()->setTransver(
 				$edit->getPage(), $edit->getId(), $source->getId()
@@ -285,11 +286,52 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( Verdict::SYNTAX, $item->screening );
 		$this->assertSame( Verdict::MEANING, $item->confirmation );
 		$this->assertStringNotContainsString( 'Private reason', json_encode( $result ) );
+		$author = $this->edits['fi']->getUser( RevisionRecord::FOR_PUBLIC )->getName();
+		$this->assertCount( 1, $queue->page(
+			$viewer, language: 'fi', group: 'test', translator: str_replace( ' ', '_', $author )
+		)['items'] );
 		$this->assertSame( [], $queue->page( $viewer, language: 'sv' )['items'] );
 		$this->assertSame( [], $queue->page( $viewer, group: 'wrong' )['items'] );
 		$this->assertSame( [], $queue->page( $viewer, before: $item->id )['items'] );
 		$this->expectException( InvalidArgumentException::class );
 		$queue->page( $viewer, DecisionDisposition::ACCEPTED );
+	}
+
+	public function testTranslatorFilterUsesExactAuthorsBeforePaging(): void {
+		$languages = [ 'fi', 'sv', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'nl', 'et', 'lv' ];
+		$first = $this->getMutableTestUser( [], 'TranslationQA First Author' )->getUser();
+		$second = $this->getMutableTestUser( [], 'TranslationQA Second Author' )->getUser();
+		$authors = array_fill_keys( $languages, $second );
+		$authors['fi'] = $first;
+		$this->seed( $languages, options: [ 'authors' => $authors ] );
+		$verdicts = array_fill_keys( $languages, 'syntax' );
+		foreach ( array_chunk( $verdicts, 10, true ) as $batch ) {
+			$this->record( Stage::SCREENING, $batch );
+		}
+		$this->assertSame( [], $this->queue()->page(
+			$this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION, translator: 'Unknown TranslationQA User'
+		)['items'] );
+
+		$firstName = $first->getName();
+		$result = $this->queue()->page(
+			$this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION, translator: str_replace( ' ', '_', $firstName )
+		);
+		$this->assertCount( 1, $result['items'] );
+		$this->assertSame( 'fi', $result['items'][0]->candidate->language );
+		$this->assertNull( $result['next'] );
+		$this->assertSame( [], $this->queue()->page(
+			$this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION, language: 'sv', translator: $firstName
+		)['items'] );
+		$this->assertCount( 10, $this->queue()->page(
+			$this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION, translator: $second->getName()
+		)['items'] );
+
+		$this->getDb()->newUpdateQueryBuilder()->update( 'revision' )
+			->set( [ 'rev_deleted' => RevisionRecord::DELETED_USER | RevisionRecord::DELETED_RESTRICTED ] )
+			->where( [ 'rev_id' => $this->edits['fi']->getId() ] )->caller( __METHOD__ )->execute();
+		$this->assertSame( [], $this->queue()->page(
+			$this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION, translator: $firstName
+		)['items'] );
 	}
 
 	public function testNeighbourAccessAndSuppressionAcrossStages(): void {
@@ -478,7 +520,10 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$page = $this->specialPage();
 		$page->execute( null );
 		$this->assertStringContainsString( 'Message/fi', $page->getOutput()->getHTML() );
-		$page = $this->specialPage( [ 'language' => 'fi', 'group' => 'test' ] );
+		$author = $this->edits['fi']->getUser( RevisionRecord::FOR_PUBLIC )->getName();
+		$page = $this->specialPage( [
+			'language' => 'fi', 'group' => 'test', 'translator' => str_replace( ' ', '_', $author ),
+		] );
 		$this->assertTrue( $page->isListed() );
 		$page->execute( null );
 		$page->getOutput()->considerCacheSettingsFinal();
@@ -486,6 +531,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$html = $page->getOutput()->getHTML();
 		$this->assertStringContainsString( 'synthetic, unverified suggestions', $html );
 		$this->assertStringContainsString( 'Message/fi', $html );
+		$this->assertStringContainsString( $author, $html );
 		$this->assertStringNotContainsString( 'Message/sv', $html );
 		$this->assertStringContainsString( 'Syntax', $html );
 		$this->assertStringContainsString( 'Meaning', $html );
@@ -526,6 +572,9 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 			[ 'language' => str_repeat( 'x', 21 ) ],
 			[ 'group' => [ 'test' ] ],
 			[ 'group' => str_repeat( 'x', 513 ) ],
+			[ 'translator' => [ 'Test user' ] ],
+			[ 'translator' => str_repeat( 'x', 256 ) ],
+			[ 'translator' => 'Invalid#Name' ],
 			[ 'before' => [ '1' ] ],
 			[ 'before' => '0' ],
 			[ 'before' => '-1' ],
@@ -607,8 +656,9 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->seed( [ 'fi' ], options: [ 'parent' => true ] );
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ], reason: 'Screening reason' );
 		$id = array_key_first( $this->contexts['fi'] );
+		$author = $this->edits['fi']->getUser( RevisionRecord::FOR_PUBLIC )->getName();
 		$filters = [ 'state' => 'needs-confirmation', 'language' => 'fi', 'group' => 'test',
-			'before' => (string)( $id + 1 ),
+			'translator' => str_replace( ' ', '_', $author ), 'before' => (string)( $id + 1 ),
 		];
 		$page = $this->specialPage( $filters );
 		$page->execute( null );
@@ -627,6 +677,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 			'Message/fi', 'Original', 'Synthetic fi', 'Synthetic documentation', 'Screening reason',
 			'Confirmation has not run', 'fixture', 'Syntax', 'High', 'Back to results',
 			'state=needs-confirmation', 'language=fi', 'group=test', 'before=' . ( $id + 1 ),
+			'translator=', $author,
 			'action=edit', 'action=history', 'oldid=' . $this->edits['fi']->getParentId(),
 			'diff=' . $this->edits['fi']->getId(),
 			$this->edits['fi']->getUser( RevisionRecord::FOR_PUBLIC )->getName(),

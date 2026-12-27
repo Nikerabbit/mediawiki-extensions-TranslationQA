@@ -63,13 +63,15 @@ final readonly class ReviewQueue {
 		?string $language = null,
 		?string $group = null,
 		?int $before = null,
+		?string $translator = null,
 	): ?array {
 		if ( !$this->canReview( $viewer ) ) {
 			return null;
 		}
 		if ( !in_array( $state, self::STATES, true ) || ( $before !== null && $before < 1 ) ||
 			( $language !== null && ( $language === '' || strlen( $language ) > Candidate::LANGUAGE_BYTES ) ) ||
-			( $group !== null && ( $group === '' || strlen( $group ) > Candidate::GROUP_BYTES ) )
+			( $group !== null && ( $group === '' || strlen( $group ) > Candidate::GROUP_BYTES ) ) ||
+			( $translator !== null && $translator === '' )
 		) {
 			throw new InvalidArgumentException( 'Invalid review filter' );
 		}
@@ -77,6 +79,15 @@ final readonly class ReviewQueue {
 		$db = $this->connections->getPrimaryDatabase();
 		$query = $this->itemQuery( $db )->andWhere( [ 'tqi_state' => $state->value ] )
 			->orderBy( 'tqi_id', SelectQueryBuilder::SORT_DESC )->limit( self::PAGE_SIZE + 1 );
+		if ( $translator !== null ) {
+			$query->join( 'revision', null, 'rev_id = tqi_translation_rev' )
+				->join( 'actor', null, 'actor_id = rev_actor' )
+				->andWhere( [
+					'actor_name' => $this->normalizeTranslator( $translator ),
+					$db->expr( 'actor_user', '!=', null ),
+					'rev_deleted' => 0,
+				] );
+		}
 		if ( $language !== null ) {
 			$query->andWhere( [ 'tqi_target_lang' => $language ] );
 		}
@@ -95,6 +106,23 @@ final readonly class ReviewQueue {
 		/** @var list<ReviewItem> $items */
 		$items = $rows ? $this->visibleItems( $db, $viewer, $rows ) : [];
 		return [ 'items' => $items, 'next' => $next ];
+	}
+
+	/**
+	 * Canonicalize without disclosing whether the account exists.
+	 *
+	 * @throws InvalidArgumentException
+	 */
+	public function normalizeTranslator( string $name ): string {
+		if ( strlen( $name ) > 255 || preg_match( '//u', $name ) !== 1 ||
+			preg_match( '/[\x00-\x1f\x7f]/', $name ) ) {
+			throw new InvalidArgumentException( 'Invalid review filter' );
+		}
+		$user = $this->users->newFromName( $name );
+		if ( !$user ) {
+			throw new InvalidArgumentException( 'Invalid review filter' );
+		}
+		return $user->getName();
 	}
 
 	/** Return only a currently reviewable finding, without revealing why one is unavailable. */
