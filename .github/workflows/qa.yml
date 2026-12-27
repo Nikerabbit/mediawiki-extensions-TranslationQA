@@ -1,0 +1,186 @@
+name: QA
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: PHP quality checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.4'
+          coverage: none
+        env:
+          fail-fast: true
+
+      - name: Validate Composer configuration
+        run: composer validate --strict
+
+      - name: Install development dependencies
+        run: composer install --prefer-dist --no-progress
+
+      - name: Check platform requirements
+        run: composer check-platform-reqs
+
+      - name: Run PHP checks
+        run: composer test
+
+  messages:
+    name: Wikimedia ESLint and Banana
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+
+  mediawiki:
+    name: MediaWiki master / PHP ${{ matrix.php }} / ${{ matrix.db }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        php: [ '8.4', '8.5' ]
+        db: [ sqlite ]
+        include:
+          - php: '8.4'
+            db: mysql
+    services:
+      mariadb:
+        image: ${{ matrix.db == 'mysql' && 'mariadb:11.4' || '' }}
+        env:
+          MARIADB_ROOT_PASSWORD: ci-only-root-password
+          MARIADB_DATABASE: translationqa_ci
+          MARIADB_USER: translationqa_ci
+          MARIADB_PASSWORD: ci-only-db-password
+        ports:
+          - 127.0.0.1:3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+          --health-start-period 10s
+    defaults:
+      run:
+        shell: bash
+        working-directory: mediawiki
+    steps:
+      - name: Check out MediaWiki
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: wikimedia/mediawiki
+          ref: master
+          path: mediawiki
+          persist-credentials: false
+
+      - name: Check out UniversalLanguageSelector
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: wikimedia/mediawiki-extensions-UniversalLanguageSelector
+          ref: master
+          path: mediawiki/extensions/UniversalLanguageSelector
+          persist-credentials: false
+
+      - name: Check out Translate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: wikimedia/mediawiki-extensions-Translate
+          ref: master
+          path: mediawiki/extensions/Translate
+          persist-credentials: false
+
+      - name: Check out TranslationQA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: mediawiki/extensions/TranslationQA
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: ast, bcmath, calendar, intl, mbstring, mysqli, pdo_sqlite, sqlite3
+          coverage: none
+        env:
+          fail-fast: true
+
+      - name: Install dependencies
+        run: |
+          composer install --prefer-dist --no-progress
+          composer install --working-dir extensions/Translate --no-dev --prefer-dist --no-progress
+          composer install --working-dir extensions/TranslationQA --prefer-dist --no-progress
+
+      - name: Validate the extension manifest
+        if: matrix.db == 'sqlite'
+        run: >-
+          php -r 'require "includes/AutoLoader.php";
+          $validator = new MediaWiki\Registration\ExtensionJsonValidator(
+          static function ($message) { throw new RuntimeException($message); });
+          $validator->checkDependencies();
+          $validator->validate("extensions/TranslationQA/extension.json");'
+
+      - name: Run Phan and taint analysis
+        if: matrix.db == 'sqlite'
+        run: composer --working-dir extensions/TranslationQA phan
+
+      - name: Install MediaWiki with SQLite
+        if: matrix.db == 'sqlite'
+        run: >-
+          php maintenance/run.php install
+          --dbtype sqlite --dbpath "$RUNNER_TEMP"
+          --server http://localhost --scriptpath ''
+          --extensions UniversalLanguageSelector,Translate,TranslationQA
+          --pass ci-only-password 'TranslationQA CI' Admin
+
+      - name: Install MediaWiki with MariaDB
+        if: matrix.db == 'mysql'
+        run: >-
+          php maintenance/run.php install
+          --dbtype mysql --dbserver 127.0.0.1
+          --dbname translationqa_ci
+          --dbuser translationqa_ci --dbpass ci-only-db-password
+          --server http://localhost --scriptpath ''
+          --extensions UniversalLanguageSelector,Translate,TranslationQA
+          --pass ci-only-password 'TranslationQA CI' Admin
+
+      - name: Run TranslationQA PHPUnit tests
+        run: composer phpunit -- extensions/TranslationQA/tests/phpunit
+
+      - name: Run the updater twice
+        run: |
+          php maintenance/run.php update --quick
+          php maintenance/run.php update --quick
+
+      - name: Run disabled TranslationQA maintenance commands
+        run: |
+          for command in Worker Report; do
+            php maintenance/run.php "TranslationQA:$command" |
+              jq --exit-status '. == {"mode":"off","status":"disabled"}'
+          done

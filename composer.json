@@ -1,0 +1,34 @@
+{
+	"name": "mediawiki/translation-qa",
+	"description": "Quality assurance for translations in MediaWiki",
+	"type": "mediawiki-extension",
+	"license": "GPL-2.0-or-later",
+	"homepage": "https://github.com/Nikerabbit/mediawiki-extensions-TranslationQA",
+	"require": {
+		"php": ">=8.4"
+	},
+	"require-dev": {
+		"mediawiki/mediawiki-codesniffer": "52.0.2",
+		"mediawiki/mediawiki-phan-config": "0.20.0",
+		"mediawiki/minus-x": "2.0.1",
+		"php-parallel-lint/php-parallel-lint": "1.4.0"
+	},
+	"scripts": {
+		"test": [
+			"parallel-lint . --exclude vendor --exclude node_modules --no-progress",
+			"@phpcs",
+			"minus-x check ."
+		],
+		"phpcs": "phpcs -p -s",
+		"phan": "phan -d . --no-progress-bar"
+	},
+	"config": {
+		"allow-plugins": {
+			"dealerdirect/phpcodesniffer-composer-installer": true
+		},
+		"platform": {
+			"php": "8.4.0"
+		},
+		"sort-packages": true
+	}
+}

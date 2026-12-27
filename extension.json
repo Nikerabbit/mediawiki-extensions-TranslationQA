@@ -33,5 +33,19 @@
 			"class": "MediaWiki\\Extension\\TranslationQA\\SchemaHooks"
 		}
 	},
+	"ServiceWiringFiles": [
+		"src/ServiceWiring.php"
+	],
+	"config": {
+		"TranslationQAMode": {
+			"value": "off"
+		},
+		"TranslationQASettleSeconds": {
+			"value": 300
+		},
+		"TranslationQABatchSize": {
+			"value": 10
+		}
+	},
 	"manifest_version": 2
 }
