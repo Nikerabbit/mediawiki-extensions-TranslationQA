@@ -116,10 +116,23 @@ final readonly class ScanStore {
 		return (int)ConvertibleTimestamp::convert( TS_UNIX, $timestamp );
 	}
 
+	public static function adjustOmissions( IDatabase $db, int $scan, array $omissions ): void {
+		if ( $omissions ) {
+			$json = $db->newSelectQueryBuilder()->select( 'tqs_context_omissions' )->from( 'tqa_scan' )
+				->where( [ 'tqs_id' => $scan ] )->caller( __METHOD__ )->fetchField();
+			$db->newUpdateQueryBuilder()->update( 'tqa_scan' )
+				->set( [ 'tqs_context_omissions' => self::addCounts( $json, $omissions ) ] )
+				->where( [ 'tqs_id' => $scan ] )->caller( __METHOD__ )->execute();
+		}
+	}
+
 	public static function addCounts( string $json, array $increments ): string {
 		$counts = json_decode( $json, true, flags: JSON_THROW_ON_ERROR );
 		foreach ( $increments as $key => $count ) {
 			$counts[$key] = ( $counts[$key] ?? 0 ) + $count;
+			if ( $counts[$key] === 0 ) {
+				unset( $counts[$key] );
+			}
 		}
 		return json_encode( (object)$counts, JSON_THROW_ON_ERROR );
 	}

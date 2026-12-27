@@ -51,11 +51,17 @@ final readonly class BatchDispatcher {
 				return 'idle';
 			}
 			$answer = $this->call( [ 'action' => 'submit', 'requests' => $requests ] );
+			$ids = array_column( $requests, 'id' );
+			if ( $answer && count( get_object_vars( $answer ) ) === 1 &&
+				in_array( $answer->state ?? null, [ 'not-sent', 'budget-blocked' ], true )
+			) {
+				return $receipt->releaseUnsent( $ids ) ? $answer->state : 'inspect';
+			}
 			if ( ( $answer->state ?? null ) !== 'accepted' || !is_string( $answer->batch ?? null ) ) {
 				// The outstanding local IDs block another submission even if the acknowledgement was lost.
 				return 'inspect';
 			}
-			return $receipt->acknowledge( $answer->batch, array_column( $requests, 'id' ) ) ? 'accepted' : 'inspect';
+			return $receipt->acknowledge( $answer->batch, $ids ) ? 'accepted' : 'inspect';
 		}
 
 		if ( !is_string( $operation['batch'] ) ) {
@@ -66,6 +72,9 @@ final readonly class BatchDispatcher {
 			return 'retry';
 		}
 		$state = $answer->state ?? null;
+		if ( $state === 'inspect' ) {
+			return 'inspect';
+		}
 		if ( $operation['action'] === 'cleanup' ) {
 			return $state === 'deleted' && $receipt->deleted( $operation['batch'] ) ? 'deleted' : 'retry';
 		}

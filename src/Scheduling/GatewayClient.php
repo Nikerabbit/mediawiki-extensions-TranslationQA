@@ -15,7 +15,7 @@ final readonly class GatewayClient {
 	public function exchange( array $operation ): ?stdClass {
 		$json = json_encode( $operation, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR );
 		if ( strlen( $json ) > self::LIMIT ) {
-			return null;
+			return (object)[ 'state' => 'not-sent' ];
 		}
 		return AtEase::quietCall( $this->send( ... ), $json );
 	}
@@ -23,7 +23,8 @@ final readonly class GatewayClient {
 	private function send( string $json ): ?stdClass {
 		$stream = stream_socket_client( 'unix://' . $this->socket, timeout: 3 );
 		if ( !$stream ) {
-			return null;
+			// Once connected, any missing acknowledgement is ambiguous.
+			return (object)[ 'state' => 'not-sent' ];
 		}
 		try {
 			stream_set_timeout( $stream, 95 );

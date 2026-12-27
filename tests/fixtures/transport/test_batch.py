@@ -133,9 +133,20 @@ class BatchTest(unittest.TestCase):
         ):
             self.assertEqual(batch.normalize(bad), {"status": "malformed"})
 
+    def test_expired_artifacts(self):
+        self.api.return_value = (410, {})
+        self.assertEqual(batch.poll(self.api, self.receipt), {
+            "state": "expired", "cost": None,
+            "replies": [{"id": key, "status": "provider-failure"} for key in self.ids],
+        })
+        self.api.return_value = (404, {})
+        self.assertEqual(batch.poll(self.api, self.receipt), {"state": "inspect"})
+
     def test_cleanup(self):
-        self.api.return_value = (409, {})
-        self.assertFalse(batch.cleanup(self.api, self.receipt))
+        for status in (409, 429, 503, 404, 410, 403):
+            self.api.return_value = (status, {})
+            expected = "retry" if status in (409, 429, 503) else "inspect"
+            self.assertEqual(batch.cleanup(self.api, self.receipt), expected)
         self.api.return_value = (200, {"deletion": {"openrouter": "deleted"}})
-        self.assertTrue(batch.cleanup(self.api, self.receipt))
+        self.assertEqual(batch.cleanup(self.api, self.receipt), "deleted")
         self.api.assert_called_with("DELETE", "/api/v1/batches/batch_123", None)

@@ -16,6 +16,7 @@ use MediaWiki\Extension\TranslationQA\Evaluation\ModelRequest;
 use MediaWiki\Extension\TranslationQA\Evaluation\ModelResponse;
 use MediaWiki\Extension\TranslationQA\Scheduling\BatchDispatcher;
 use MediaWiki\Extension\TranslationQA\Scheduling\BatchScheduler;
+use MediaWiki\Extension\TranslationQA\Scheduling\GatewayClient;
 use MediaWiki\Extension\TranslationQA\Storage\BatchReceipt;
 use MediaWiki\Extension\TranslationQA\Storage\RequestStore;
 use MediaWiki\Extension\TranslationQA\Storage\ScanStore;
@@ -99,6 +100,38 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 			array_keys( $items[0] ) );
 		$data = file_get_contents( dirname( __DIR__ ) . '/fixtures/Evaluation/screening.json' );
 		return json_encode( [ 'id' => $export['id'], 'response' => json_decode( $data ) ], JSON_THROW_ON_ERROR );
+	}
+
+	public function testOnlyDefiniteRefusalsReleaseReservations(): void {
+		$scheduler = $this->queue( 4, 'fixture' );
+		$answer = (object)[ 'state' => 'budget-blocked' ];
+		$attempts = [];
+		$send = static function ( array $operation ) use ( &$answer, &$attempts ) {
+			if ( $operation['action'] === 'budget' ) {
+				return (object)[ 'state' => 'ready' ];
+			}
+			$attempts[] = array_column( $operation['requests'], 'id' );
+			return $answer;
+		};
+		$dispatcher = new BatchDispatcher( $this->getDb(), $scheduler, $send, static fn () => null );
+		$tick = fn () => $dispatcher->tick( $this->scan, self::NOW, 2 );
+		$this->assertSame( 'budget-blocked', $tick() );
+		$this->assertSame( array_fill( 0, 4, 'ready' ), $this->values( 'tqa_item', 'tqi_state' ) );
+		$this->assertSame( [], $this->values( 'tqa_member', 'tqm_id', 'tqm_id' ) );
+		$this->assertSame( [], $this->values( 'tqa_request_revision', 'tqrr_request', 'tqrr_request' ) );
+		$this->assertSame( [], $this->values( 'tqa_request', 'tqr_id', 'tqr_id' ) );
+		$client = new GatewayClient( '/missing-translationqa-fixture/fixture.sock' );
+		$answer = $client->exchange( [ 'action' => 'submit' ] );
+		$this->assertSame( 'not-sent', $tick() );
+		$this->assertSame( [], array_intersect( $attempts[0], $attempts[1] ) );
+		$answer = (object)[ 'state' => 'not-sent', 'batch' => 'batch_123' ];
+		$this->assertSame( 'inspect', $tick() );
+		$receipt = new BatchReceipt( $this->getDb(), $this->scan );
+		$this->assertFalse( $receipt->releaseUnsent( $attempts[0] ) );
+		$this->assertFalse( $receipt->releaseUnsent( array_reverse( $attempts[2] ) ) );
+		$this->assertTrue( $receipt->acknowledge( 'batch_123', $attempts[2] ) );
+		$this->assertFalse( $receipt->releaseUnsent( $attempts[2] ) );
+		$this->assertSame( 'poll', $receipt->resume()['action'] );
 	}
 
 	public function testDispatchLostAcknowledgementStopsSubmission(): void {

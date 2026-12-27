@@ -155,6 +155,10 @@ def poll(call, receipt):
         return {"state": "retry"}
     if status == 429 or status >= 500:
         return {"state": "retry"}
+    if status == 410:
+        # Stored results expired. Preserve previously imported requests on replay.
+        return {"state": "expired", "cost": None,
+                "replies": [{"id": key, "status": "provider-failure"} for key in receipt.ids]}
     if status != 200 or not isinstance(data, dict) or data.get("id") != receipt.batch or (
         data.get("endpoint") != ENDPOINT
     ):
@@ -194,6 +198,10 @@ def cleanup(call, receipt):
     try:
         status, data = call("DELETE", PATH + "/" + receipt.batch, None)
     except OSError:
-        return False
+        return "retry"
+    if status in (404, 410):
+        return "inspect"
     deletion = data.get("deletion") if isinstance(data, dict) else None
-    return status == 200 and isinstance(deletion, dict) and deletion.get("openrouter") == "deleted"
+    if status == 200 and isinstance(deletion, dict) and deletion.get("openrouter") == "deleted":
+        return "deleted"
+    return "retry" if status in (409, 429) or status >= 500 else "inspect"

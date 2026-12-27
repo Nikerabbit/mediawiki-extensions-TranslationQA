@@ -144,18 +144,30 @@ def configuration():
 
 def dispatch(operation):
     action = operation["action"]
-    model, ceiling, reset = configuration()
+    try:
+        model, ceiling, reset = configuration()
+    except (ValueError, KeyError):
+        if action == "submit":
+            return {"state": "not-sent"}
+        raise
     call = proxy_call
 
     if action == "budget" and set(operation) == {"action"}:
         ready = batch.budget_ready(call, ceiling, reset)
         return {"state": "ready" if ready else "budget-blocked"}
-    if action == "submit" and set(operation) == {"action", "requests"}:
+    if action == "submit":
+        if set(operation) != {"action", "requests"}:
+            return {"state": "not-sent"}
         requests = operation["requests"]
-        check_submission(requests)
+        try:
+            check_submission(requests)
+        except (ValueError, KeyError, TypeError, OSError, RecursionError, OverflowError):
+            return {"state": "not-sent"}
         if not batch.budget_ready(call, ceiling, reset):
             return {"state": "budget-blocked"}
         state, receipt = batch.submit(call, model, requests)
+        if state == "budget-blocked":
+            return {"state": state}
         return {"state": state, "batch": receipt.batch if receipt else None}
     if set(operation) != {"action", "batch", "ids"} or not isinstance(operation["ids"], list):
         raise ValueError("Invalid operation")
@@ -163,7 +175,7 @@ def dispatch(operation):
     if action == "poll":
         return {"batch": receipt.batch, **batch.poll(call, receipt)}
     if action == "cleanup":
-        state = "deleted" if batch.cleanup(call, receipt) else "retry"
+        state = batch.cleanup(call, receipt)
         return {"batch": receipt.batch, "state": state}
     raise ValueError("Unknown operation")
 

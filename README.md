@@ -274,9 +274,10 @@ Chat Completions batch. The fake injects a simulated API. There is no
 HTTP client, secret or network access in the adapter. Run its tests with
 `python3 -B -m unittest discover -s tests/fixtures/transport`.
 
-- Submit once. A 402 after reservation requires inspection. A lost acknowledgement or
-  ambiguous error requires inspection. Never create a replacement batch
-  automatically.
+- Submit once. A failed socket connection before writing, local rejection,
+  failed second budget check or HTTP 402 releases the provisional reservation.
+  The next tick rebuilds the inputs. A lost acknowledgement or ambiguous
+  error requires inspection. Never replay a possibly accepted submission.
 - Save the returned batch ID and ordered correlation IDs before polling.
   MediaWiki restores the receipt through `BatchReceipt` on each tick.
 - Poll the same batch roughly once per minute. Back off on 429 and server
@@ -295,7 +296,9 @@ HTTP client, secret or network access in the adapter. Run its tests with
   checks all IDs in order before importing any results.
 - Only delete remote artifacts after every reply has been consumed or
   deliberately discarded. A retryable import must keep its batch available.
-  Retry cleanup independently. The caller owns these transitions.
+  A poll returning HTTP 410 treats outstanding results as expired provider
+  failures. Retry transient cleanup failures independently. Missing batches
+  (HTTP 404) need inspection because the workspace may have changed.
 
 
 ## Isolated transport

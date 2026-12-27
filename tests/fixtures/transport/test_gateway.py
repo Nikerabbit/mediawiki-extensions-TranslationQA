@@ -75,7 +75,7 @@ class RoutingTest(unittest.TestCase):
         for variable in ("TQA_MODEL", "TQA_CEILING", "TQA_RESET"):
             with self.subTest(variable=variable), patch.dict(os.environ, {variable: ""}):
                 self.assertIsNone(self.request({"action": "budget"}))
-                self.assertIsNone(self.request(self.payload))
+                self.assertEqual(self.request(self.payload), {"state": "not-sent"})
         self.proxy.assert_not_called()
 
     def test_only_receipts_can_select_batch_paths(self):
@@ -99,7 +99,7 @@ class RoutingTest(unittest.TestCase):
             {"provider": {"sort": "price"}},
         ):
             with self.subTest(fields=tuple(change)):
-                self.assertIsNone(self.request(self.payload | change))
+                self.assertEqual(self.request(self.payload | change), {"state": "not-sent"})
         for change in (
             {"tools": []}, {"plugins": []}, {"reasoning": {"effort": "high"}},
             {"max_completion_tokens": 1024.0},
@@ -107,9 +107,9 @@ class RoutingTest(unittest.TestCase):
         ):
             with self.subTest(fields=tuple(change)):
                 payload = self.payload | {"requests": [{"id": "a" * 32, "body": self.body | change}]}
-                self.assertIsNone(self.request(payload))
+                self.assertEqual(self.request(payload), {"state": "not-sent"})
         self.body["response_format"]["json_schema"]["strict"] = 1
-        self.assertIsNone(self.request(self.payload))
+        self.assertEqual(self.request(self.payload), {"state": "not-sent"})
         self.proxy.assert_not_called()
 
     def test_rejects_unexpected_or_oversized_items(self):
@@ -119,10 +119,14 @@ class RoutingTest(unittest.TestCase):
                 message = payload["requests"][0]["body"]["messages"][1]
                 item, = json.loads(message["content"])
                 message["content"] = json.dumps([item | change], ensure_ascii=False)
-                self.assertIsNone(self.request(payload))
+                self.assertEqual(self.request(payload), {"state": "not-sent"})
         self.body["messages"][1]["content"] = " " * 65536
-        self.assertIsNone(self.request(self.payload))
+        self.assertEqual(self.request(self.payload), {"state": "not-sent"})
         self.proxy.assert_not_called()
+
+    def test_submit_refused_before_acceptance(self):
+        self.proxy.side_effect = KEY_READY, (402, {})
+        self.assertEqual(self.request(self.payload), {"state": "budget-blocked"})
 
     def test_rejects_bad_receipt(self):
         self.proxy.side_effect = KEY_READY, (202, {"endpoint": batch.ENDPOINT, "id": "batch_../"})

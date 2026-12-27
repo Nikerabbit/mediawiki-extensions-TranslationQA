@@ -159,13 +159,7 @@ final readonly class RequestStore {
 			}
 			$db->newInsertQueryBuilder()->insertInto( 'tqa_request_revision' )->rows( array_values( $dependencies ) )
 				->caller( $caller )->execute();
-			if ( $omissions ) {
-				$json = $db->newSelectQueryBuilder()->select( 'tqs_context_omissions' )->from( 'tqa_scan' )
-					->where( [ 'tqs_id' => $scan ] )->caller( $caller )->fetchField();
-				$db->newUpdateQueryBuilder()->update( 'tqa_scan' )
-					->set( [ 'tqs_context_omissions' => ScanStore::addCounts( $json, $omissions ) ] )
-					->where( [ 'tqs_id' => $scan ] )->caller( $caller )->execute();
-			}
+			ScanStore::adjustOmissions( $db, $scan, $omissions );
 			return true;
 		}, IDatabase::ATOMIC_CANCELABLE );
 	}
