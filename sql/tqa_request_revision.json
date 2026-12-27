@@ -1,0 +1,28 @@
+[
+	{
+		"name": "tqa_request_revision",
+		"comment": "Historical revision dependencies shared by all members of a request.",
+		"columns": [
+			{
+				"name": "tqrr_request",
+				"comment": "Key to tqa_request.tqr_id.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqrr_revision",
+				"comment": "Revision ID for any translation, source, document or transcluded input in this request.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			}
+		],
+		"pk": [ "tqrr_request", "tqrr_revision" ],
+		"indexes": [
+			{
+				"name": "tqrr_revision_request",
+				"columns": [ "tqrr_revision", "tqrr_request" ],
+				"unique": false
+			}
+		]
+	}
+]

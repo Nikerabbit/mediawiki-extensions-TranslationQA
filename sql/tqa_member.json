@@ -1,0 +1,69 @@
+[
+	{
+		"name": "tqa_member",
+		"comment": "Immutable request membership and per-item attempt identity.",
+		"columns": [
+			{
+				"name": "tqm_id",
+				"comment": "Local membership ID.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true, "autoincrement": true }
+			},
+			{
+				"name": "tqm_request",
+				"comment": "Key to tqa_request.tqr_id.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqm_number",
+				"comment": "Item ID within this request, starting at 1.",
+				"type": "smallint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqm_item",
+				"comment": "Key to tqa_item.tqi_id.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqm_stage",
+				"comment": "Stage from tqa_request, denormalized to key attempts by stage.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 16 }
+			},
+			{
+				"name": "tqm_attempt",
+				"comment": "Attempt number within this item and stage, starting at 1.",
+				"type": "smallint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqm_ready",
+				"comment": "Time the item became ready for this request, used for grouping delay.",
+				"type": "mwtimestamp",
+				"options": { "notnull": true }
+			},
+			{
+				"name": "tqm_fingerprint",
+				"comment": "Versioned fingerprint of the exact input for this attempt.",
+				"type": "binary",
+				"options": { "notnull": false, "length": 128 }
+			}
+		],
+		"pk": [ "tqm_id" ],
+		"indexes": [
+			{
+				"name": "tqm_request_number",
+				"columns": [ "tqm_request", "tqm_number" ],
+				"unique": true
+			},
+			{
+				"name": "tqm_item_stage_attempt",
+				"columns": [ "tqm_item", "tqm_stage", "tqm_attempt" ],
+				"unique": true
+			}
+		]
+	}
+]

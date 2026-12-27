@@ -25,5 +25,13 @@
 	"TestAutoloadNamespaces": {
 		"MediaWiki\\Extension\\TranslationQA\\Tests\\Fixtures\\": "tests/phpunit/fixtures/"
 	},
+	"Hooks": {
+		"LoadExtensionSchemaUpdates": "schema"
+	},
+	"HookHandlers": {
+		"schema": {
+			"class": "MediaWiki\\Extension\\TranslationQA\\SchemaHooks"
+		}
+	},
 	"manifest_version": 2
 }

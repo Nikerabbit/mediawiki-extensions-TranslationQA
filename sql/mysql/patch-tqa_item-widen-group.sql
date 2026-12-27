@@ -1,0 +1,1 @@
+ALTER TABLE /*_*/tqa_item MODIFY tqi_group VARBINARY(512) NOT NULL;

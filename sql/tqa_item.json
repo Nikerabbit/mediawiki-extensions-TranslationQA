@@ -1,0 +1,119 @@
+[
+	{
+		"name": "tqa_item",
+		"comment": "Admitted translation revisions and scheduling state.",
+		"columns": [
+			{
+				"name": "tqi_id",
+				"comment": "Local item ID.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true, "autoincrement": true }
+			},
+			{
+				"name": "tqi_scan",
+				"comment": "Key to tqa_scan.tqs_id.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqi_page",
+				"comment": "Translation page ID.",
+				"type": "integer",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqi_translation_rev",
+				"comment": "Exact translation revision ID.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqi_source_rev",
+				"comment": "Exact tagged source revision ID.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqi_documentation_rev",
+				"comment": "Documentation revision ID for the currently prepared input, if used.",
+				"type": "bigint",
+				"options": { "notnull": false, "unsigned": true }
+			},
+			{
+				"name": "tqi_group",
+				"comment": "Translate message group ID.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 512 }
+			},
+			{
+				"name": "tqi_source_lang",
+				"comment": "Source language code.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 20 }
+			},
+			{
+				"name": "tqi_target_lang",
+				"comment": "Target language code.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 20 }
+			},
+			{
+				"name": "tqi_edit_timestamp",
+				"comment": "Timestamp of the translation revision.",
+				"type": "mwtimestamp",
+				"options": { "notnull": true }
+			},
+			{
+				"name": "tqi_state",
+				"comment": "Scheduling or terminal state.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 32 }
+			},
+			{
+				"name": "tqi_state_reason",
+				"comment": "Operational reason code for the current state.",
+				"type": "binary",
+				"options": { "notnull": false, "length": 64 }
+			},
+			{
+				"name": "tqi_due",
+				"comment": "Earliest eligible transition or ready time for the current state.",
+				"type": "mwtimestamp",
+				"options": { "notnull": true }
+			}
+		],
+		"pk": [ "tqi_id" ],
+		"indexes": [
+			{
+				"name": "tqi_scan_translation_rev",
+				"columns": [ "tqi_scan", "tqi_translation_rev" ],
+				"unique": true
+			},
+			{
+				"name": "tqi_page_translation_rev",
+				"columns": [ "tqi_page", "tqi_translation_rev" ],
+				"unique": false
+			},
+			{
+				"name": "tqi_translation_rev",
+				"columns": [ "tqi_translation_rev" ],
+				"unique": false
+			},
+			{
+				"name": "tqi_source_rev",
+				"columns": [ "tqi_source_rev" ],
+				"unique": false
+			},
+			{
+				"name": "tqi_documentation_rev",
+				"columns": [ "tqi_documentation_rev" ],
+				"unique": false
+			},
+			{
+				"name": "tqi_scan_state_due",
+				"columns": [ "tqi_scan", "tqi_state", "tqi_due" ],
+				"unique": false
+			}
+		]
+	}
+]

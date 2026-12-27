@@ -1,0 +1,52 @@
+[
+	{
+		"name": "tqa_decision",
+		"comment": "Validated decision history for individual request members.",
+		"columns": [
+			{
+				"name": "tqd_member",
+				"comment": "Key to tqa_member.tqm_id, which identifies the item, stage and attempt.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqd_verdict",
+				"comment": "Validated verdict category.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 16 }
+			},
+			{
+				"name": "tqd_severity",
+				"comment": "Validated severity.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 8 }
+			},
+			{
+				"name": "tqd_reason",
+				"comment": "Plain-text UTF-8 explanation. Empty for OK, null when unavailable.",
+				"type": "binary",
+				"options": { "notnull": false, "length": 512 }
+			},
+			{
+				"name": "tqd_reason_purged",
+				"comment": "Time the explanation was purged for a restriction.",
+				"type": "mwtimestamp",
+				"options": { "notnull": false }
+			},
+			{
+				"name": "tqd_validation_codes",
+				"comment": "JSON array of Translate validator issue codes.",
+				"type": "blob",
+				"options": { "notnull": true, "length": 65535 }
+			},
+			{
+				"name": "tqd_decided",
+				"comment": "Time the decision was recorded.",
+				"type": "mwtimestamp",
+				"options": { "notnull": true }
+			}
+		],
+		"pk": [ "tqd_member" ],
+		"indexes": []
+	}
+]

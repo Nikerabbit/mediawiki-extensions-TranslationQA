@@ -1,0 +1,82 @@
+[
+	{
+		"name": "tqa_scan",
+		"comment": "Continuous scan cursors and aggregate discovery counts by mode.",
+		"columns": [
+			{
+				"name": "tqs_id",
+				"comment": "Local scan ID.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true, "autoincrement": true }
+			},
+			{
+				"name": "tqs_mode",
+				"comment": "Operational mode of this scan.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 16 }
+			},
+			{
+				"name": "tqs_started",
+				"comment": "Start of the earliest scan window for this mode.",
+				"type": "mwtimestamp",
+				"options": { "notnull": true }
+			},
+			{
+				"name": "tqs_watermark",
+				"comment": "Exclusive end of the last fully processed window.",
+				"type": "mwtimestamp",
+				"options": { "notnull": true }
+			},
+			{
+				"name": "tqs_window_start",
+				"comment": "Inclusive start of the open scan window.",
+				"type": "mwtimestamp",
+				"options": { "notnull": false }
+			},
+			{
+				"name": "tqs_window_end",
+				"comment": "Exclusive end of the open scan window.",
+				"type": "mwtimestamp",
+				"options": { "notnull": false }
+			},
+			{
+				"name": "tqs_cursor_timestamp",
+				"comment": "Timestamp of the last examined revision in the open window.",
+				"type": "mwtimestamp",
+				"options": { "notnull": false }
+			},
+			{
+				"name": "tqs_cursor_revision",
+				"comment": "Revision ID of the last examined row, including excluded rows.",
+				"type": "bigint",
+				"options": { "notnull": false, "unsigned": true }
+			},
+			{
+				"name": "tqs_scanned",
+				"comment": "Number of examined rows.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true, "default": 0 }
+			},
+			{
+				"name": "tqs_exclusions",
+				"comment": "JSON object of counts keyed by exclusion reason code.",
+				"type": "blob",
+				"options": { "notnull": true, "length": 65535 }
+			},
+			{
+				"name": "tqs_context_omissions",
+				"comment": "JSON object of optional context omissions counted by reason code.",
+				"type": "blob",
+				"options": { "notnull": true, "length": 65535 }
+			}
+		],
+		"pk": [ "tqs_id" ],
+		"indexes": [
+			{
+				"name": "tqs_mode",
+				"columns": [ "tqs_mode" ],
+				"unique": true
+			}
+		]
+	}
+]

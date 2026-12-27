@@ -1,0 +1,70 @@
+[
+	{
+		"name": "tqa_request",
+		"comment": "Local groups of revisions processed together within one stage.",
+		"columns": [
+			{
+				"name": "tqr_id",
+				"comment": "Local request ID.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true, "autoincrement": true }
+			},
+			{
+				"name": "tqr_scan",
+				"comment": "Key to tqa_scan.tqs_id.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqr_stage",
+				"comment": "Stage for every member of this request.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 16 }
+			},
+			{
+				"name": "tqr_model",
+				"comment": "Model version used for this request.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 128 }
+			},
+			{
+				"name": "tqr_prompt_version",
+				"comment": "Prompt version used for this request.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 32 }
+			},
+			{
+				"name": "tqr_schema_version",
+				"comment": "Response schema version used for this request.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 32 }
+			},
+			{
+				"name": "tqr_state",
+				"comment": "Local processing state.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 32 }
+			},
+			{
+				"name": "tqr_created",
+				"comment": "Time the group was formed.",
+				"type": "mwtimestamp",
+				"options": { "notnull": true }
+			},
+			{
+				"name": "tqr_restricted",
+				"comment": "Time an input dependency first became restricted.",
+				"type": "mwtimestamp",
+				"options": { "notnull": false }
+			}
+		],
+		"pk": [ "tqr_id" ],
+		"indexes": [
+			{
+				"name": "tqr_scan_stage_created",
+				"columns": [ "tqr_scan", "tqr_stage", "tqr_created" ],
+				"unique": false
+			}
+		]
+	}
+]
