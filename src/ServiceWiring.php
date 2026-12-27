@@ -24,7 +24,7 @@ return [
 		$services->getService( 'TranslationQA.Discovery' ),
 		$services->getService( 'TranslationQA.Context' ),
 		$services->getRevisionLookup(),
-		$services->getMainConfig()->get( 'TranslationQAMode' ) !== 'dry-run',
+		$services->getMainConfig()->get( 'TranslationQAMode' ),
 	),
 	'TranslationQA.Context' => static function ( MediaWikiServices $services ): ContextBuilder {
 		$config = $services->getMainConfig();

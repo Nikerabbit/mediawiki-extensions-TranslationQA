@@ -1,3 +1,32 @@
+.mw-translationqa-summary {
+	border: 1px solid var(--border-color-subtle, #a2a9b1);
+	padding: 0.75em 1em;
+	margin-block: 1em;
+}
+
+.mw-translationqa-summary h2 {
+	font-size: 1.1em;
+	margin-block: 0 0.35em;
+}
+
+.mw-translationqa-summary ul {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.35em 1.5em;
+	list-style: none;
+	margin: 0.5em 0;
+	padding: 0;
+}
+
+.mw-translationqa-summary li {
+	min-width: min(100%, 14em);
+}
+
+.mw-translationqa-summary-note {
+	font-size: 0.9em;
+	margin-block: 0.5em 0;
+}
+
 .mw-translationqa-filters {
 	display: flex;
 	flex-wrap: wrap;

@@ -137,6 +137,7 @@ final class SpecialTranslationQA extends SpecialPage {
 	 */
 	private function renderQueue( array $filters, array $result ): string {
 		$html = $this->notice();
+		$html .= $this->renderSummary();
 		$html .= $this->filterForm( $filters );
 		if ( $result['items'] ) {
 			$html .= Html::rawElement(
@@ -160,6 +161,65 @@ final class SpecialTranslationQA extends SpecialPage {
 			);
 		}
 		return $html;
+	}
+
+	private function renderSummary(): string {
+		try {
+			$summary = $this->queue->summary( $this->getAuthority() );
+		} catch ( Throwable ) {
+			return '';
+		}
+		if ( $summary === null ) {
+			return '';
+		}
+		$mode = $summary['mode'];
+		$modeKey = in_array( $mode, [ 'off', 'dry-run', 'collect', 'live' ], true ) ? $mode : 'unknown';
+		$html = Html::element( 'h2', [], $this->msg( 'translationqa-summary-heading' )->text() );
+		$html .= Html::element(
+			'p', [],
+			$this->msg( 'translationqa-summary-mode' )->params(
+				$this->msg( 'translationqa-summary-mode-' . $modeKey )->text()
+			)->text()
+		);
+		if ( !isset( $summary['counts'] ) ) {
+			$html .= Html::element( 'p', [], $this->msg( 'translationqa-summary-no-scan' )->text() );
+			return Html::rawElement( 'section', [
+				'class' => 'mw-translationqa-summary',
+				'aria-label' => $this->msg( 'translationqa-summary-heading' )->text(),
+			], $html );
+		}
+		$counts = $summary['counts'];
+		$hasCounts = array_filter( $counts, static fn ( array $count ) => $count['count'] > 0 || $count['capped'] );
+		if ( !$hasCounts ) {
+			$html .= Html::element( 'p', [], $this->msg( 'translationqa-summary-empty-scan' )->text() );
+		}
+		$list = '';
+		foreach ( [
+			'awaiting-screening',
+			'evaluated',
+			'high-awaiting-confirmation',
+			'low-severity',
+			'source-issues',
+			'confirmed-candidates',
+		] as $name ) {
+			$count = $counts[$name];
+			$value = $this->getLanguage()->formatNum( $count['count'] );
+			if ( $count['capped'] ) {
+				$value = $this->msg( 'translationqa-summary-at-least' )->params( $value )->text();
+			}
+			$list .= Html::rawElement(
+				'li', [], Html::element( 'b', [], $value ) . ' ' .
+				Html::element( 'span', [], $this->msg( 'translationqa-summary-' . $name )->text() )
+			);
+		}
+		$html .= Html::rawElement( 'ul', [], $list );
+		$html .= Html::element( 'p', [
+			'class' => 'mw-translationqa-summary-note',
+		], $this->msg( 'translationqa-summary-independent' )->text() );
+		return Html::rawElement( 'section', [
+			'class' => 'mw-translationqa-summary',
+			'aria-label' => $this->msg( 'translationqa-summary-heading' )->text(),
+		], $html );
 	}
 
 	/** @param array{state:DecisionDisposition,language:?string,group:?string,before:?int} $filters */

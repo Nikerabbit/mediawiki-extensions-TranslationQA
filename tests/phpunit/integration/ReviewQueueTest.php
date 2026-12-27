@@ -154,6 +154,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 
 	public function testDisabledAndDenied(): void {
 		$this->assertNull( $this->queue()->page( $this->viewer() ) );
+		$this->assertNull( $this->queue()->summary( $this->viewer() ) );
 		$this->assertNull( $this->queue()->detail( $this->viewer(), 1 ) );
 		$this->overrideConfigValue( 'TranslationQAReviewEnabled', true );
 		$this->assertTrue( $this->queue()->live );
@@ -171,6 +172,78 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$viewer->method( 'isAllowed' )->willReturnOnConsecutiveCalls( true, false );
 		$this->assertTrue( $this->queue()->canReview( $viewer ) );
 		$this->assertNull( $this->queue()->detail( $viewer, array_key_first( $this->contexts['fi'] ) ) );
+	}
+
+	public function testSummaryDistinguishesMissingAndEmptyScans(): void {
+		$this->overrideConfigValues( [
+			'TranslationQAMode' => 'dry-run',
+			'TranslationQAReviewEnabled' => true,
+		] );
+		$summary = $this->queue()->summary( $this->viewer() );
+		$this->assertSame( [ 'mode' => 'dry-run', 'status' => 'no-run' ], $summary );
+
+		$this->scan = ( new ScanStore( $this->getDb() ) )->start( self::NOW, 'fixture' );
+		$summary = $this->queue()->summary( $this->viewer() );
+		$this->assertSame( 'ready', $summary['status'] );
+		$this->assertSame( 'dry-run', $summary['mode'] );
+		foreach ( $summary['counts'] as $count ) {
+			$this->assertSame( [ 'count' => 0, 'capped' => false ], $count );
+		}
+	}
+
+	public function testSummaryCountsPersistedItemsOnceByState(): void {
+		$this->seed( [ 'fi', 'sv', 'fr', 'de', 'es', 'it' ] );
+		$this->record( Stage::SCREENING, [ 'it' => 'ok' ], 'none', '' );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$this->record( Stage::SCREENING, [ 'sv' => 'source' ] );
+		$this->record( Stage::SCREENING, [ 'fr' => 'syntax' ], severity: 'low' );
+		$this->record( Stage::SCREENING, [ 'de' => 'syntax' ] );
+		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
+
+		$counts = $this->queue()->summary( $this->viewer() )['counts'];
+		$this->assertSame( 1, $counts['awaiting-screening']['count'] );
+		$this->assertSame( 5, $counts['evaluated']['count'] );
+		$this->assertSame( 1, $counts['high-awaiting-confirmation']['count'] );
+		$this->assertSame( 1, $counts['low-severity']['count'] );
+		$this->assertSame( 1, $counts['source-issues']['count'] );
+		$this->assertSame( 1, $counts['confirmed-candidates']['count'] );
+	}
+
+	public function testSummaryUsesConfiguredScanMode(): void {
+		$this->overrideConfigValues( [
+			'TranslationQAMode' => 'live',
+			'TranslationQAReviewEnabled' => true,
+		] );
+		( new ScanStore( $this->getDb() ) )->start( self::NOW, 'fixture' );
+
+		$summary = $this->queue()->summary( $this->viewer() );
+		$this->assertSame( [ 'mode' => 'live', 'status' => 'no-run' ], $summary );
+	}
+
+	public function testSummaryUsesBoundedCounts(): void {
+		$this->seed( [ 'fi' ] );
+		$time = $this->getDb()->timestamp( self::NOW );
+		$rows = [];
+		for ( $index = 0; $index < 1001; $index++ ) {
+			$rows[] = [
+				'tqi_scan' => $this->scan,
+				'tqi_page' => 1000 + $index,
+				'tqi_translation_rev' => 1000 + $index,
+				'tqi_source_rev' => 2000 + $index,
+				'tqi_group' => 'test',
+				'tqi_source_lang' => 'en',
+				'tqi_target_lang' => 'fi',
+				'tqi_edit_timestamp' => $time,
+				'tqi_state' => 'ready',
+				'tqi_due' => $time,
+			];
+		}
+		$this->getDb()->newInsertQueryBuilder()->insertInto( 'tqa_item' )->rows( $rows )
+			->caller( __METHOD__ )->execute();
+
+		$count = $this->queue()->summary( $this->viewer() )['counts']['awaiting-screening'];
+		$this->assertSame( 1000, $count['count'] );
+		$this->assertTrue( $count['capped'] );
 	}
 
 	public function testDryRunDecisionsAreNeverListed(): void {
@@ -345,6 +418,8 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$page->execute( null );
 		$html = $page->getOutput()->getHTML();
 		$this->assertStringContainsString( 'unverified AI suggestions', $html );
+		$this->assertStringContainsString( 'Processing summary', $html );
+		$this->assertStringContainsString( 'configured processing mode: live', strtolower( $html ) );
 		$this->assertStringContainsString( 'Message/sv', $html );
 		$this->assertStringNotContainsString( 'Message/fi', $html );
 		$id = array_key_first( $this->contexts['sv'] );
@@ -352,6 +427,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$page->execute( null );
 		$html = $page->getOutput()->getHTML();
 		$this->assertStringContainsString( 'unverified AI suggestions', $html );
+		$this->assertStringNotContainsString( 'Processing summary', $html );
 		$this->assertStringContainsString( 'test/model', $html );
 		$this->assertStringContainsString( 'Synthetic sv', $html );
 		$this->assertStringContainsString( 'The closing &lt;/em', $html );

@@ -33,6 +33,8 @@ final readonly class ReviewQueue {
 		DecisionDisposition::LOW_ISSUE,
 	];
 	private const PAGE_SIZE = 10;
+	private const SUMMARY_COUNT_LIMIT = 1000;
+	public bool $live;
 
 	public function __construct(
 		private bool $enabled,
@@ -41,8 +43,9 @@ final readonly class ReviewQueue {
 		private RevisionDiscovery $reader,
 		private ContextBuilder $context,
 		private RevisionLookup $revisions,
-		public bool $live = false,
+		private string $mode,
 	) {
+		$this->live = $mode !== 'dry-run';
 	}
 
 	public function canReview( Authority $viewer ): bool {
@@ -301,5 +304,58 @@ final readonly class ReviewQueue {
 			$pages[$id][(int)$row->tqrr_revision] = $page;
 		}
 		return array_diff_key( $pages, $blocked );
+	}
+
+	/**
+	 * Return bounded operational totals for the configured scan, without reading
+	 * decisions, request bodies or per-item freshness state.
+	 * @return array{mode:string,status:'no-run'|'ready',counts?:array<string,array{count:int,capped:bool}>}|null
+	 */
+	public function summary( Authority $viewer ): ?array {
+		if ( !$this->canReview( $viewer ) ) {
+			return null;
+		}
+		$db = $this->connections->getReplicaDatabase();
+		$scanMode = $this->live ? 'live' : 'fixture';
+		$scan = $db->newSelectQueryBuilder()->select( 'tqs_id' )->from( 'tqa_scan' )
+			->where( [ 'tqs_mode' => $scanMode ] )->caller( __METHOD__ )->fetchField();
+		if ( $scan === false ) {
+			return [ 'mode' => $this->mode, 'status' => 'no-run' ];
+		}
+		$scanId = (int)$scan;
+		$awaiting = $this->boundedCount( $db, $scanId, [ 'ready', 'awaiting' ] );
+		$evaluatedStates = array_column( DecisionDisposition::cases(), 'value' );
+		$evaluated = $this->boundedCount( $db, $scanId, $evaluatedStates );
+		$counts = [
+			'awaiting-screening' => $awaiting,
+			'evaluated' => $evaluated,
+			'high-awaiting-confirmation' => $this->boundedCount(
+				$db, $scanId, [ DecisionDisposition::NEEDS_CONFIRMATION->value ]
+			),
+			'low-severity' => $this->boundedCount(
+				$db, $scanId, [ DecisionDisposition::LOW_ISSUE->value ]
+			),
+			'source-issues' => $this->boundedCount(
+				$db, $scanId, [ DecisionDisposition::SOURCE_ISSUE->value ]
+			),
+			'confirmed-candidates' => $this->boundedCount(
+				$db, $scanId, [ DecisionDisposition::CANDIDATE->value ]
+			),
+		];
+		return [ 'mode' => $this->mode, 'status' => 'ready', 'counts' => $counts ];
+	}
+
+	/** Count only a bounded set of indexed item IDs so a large queue stays cheap. */
+	private function boundedCount( IReadableDatabase $db, int $scan, array $states ): array {
+		$ids = $db->newSelectQueryBuilder()->select( 'tqi_id' )->from( 'tqa_item' )
+			->where( [ 'tqi_scan' => $scan, 'tqi_state' => $states ] )
+			->limit( self::SUMMARY_COUNT_LIMIT + 1 );
+		$total = (int)$db->newSelectQueryBuilder()->select( 'COUNT(*)' )->from( $ids, 'sample' )
+			->caller( __METHOD__ )->fetchField();
+		$capped = $total > self::SUMMARY_COUNT_LIMIT;
+		return [
+			'count' => min( $total, self::SUMMARY_COUNT_LIMIT ),
+			'capped' => $capped,
+		];
 	}
 }
