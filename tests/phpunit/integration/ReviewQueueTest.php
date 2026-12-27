@@ -529,6 +529,11 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$page->getOutput()->considerCacheSettingsFinal();
 		$this->assertFalse( $page->getOutput()->couldBePublicCached() );
 		$html = $page->getOutput()->getHTML();
+		$this->assertContains( 'ext.translationQA.filters', $page->getOutput()->getModules() );
+		foreach ( [ 'language', 'group', 'translator' ] as $name ) {
+			$this->assertStringContainsString( 'for="mw-translationqa-' . $name . '"', $html );
+			$this->assertStringContainsString( 'id="mw-translationqa-' . $name . '"', $html );
+		}
 		$this->assertStringContainsString( 'synthetic, unverified suggestions', $html );
 		$this->assertStringContainsString( 'Message/fi', $html );
 		$this->assertStringContainsString( $author, $html );

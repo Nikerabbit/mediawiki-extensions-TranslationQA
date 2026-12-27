@@ -35,11 +35,15 @@
 	margin-block: 1em;
 }
 
-.mw-translationqa-filters label {
+.mw-translationqa-filters > label,
+.mw-translationqa-filter {
 	display: grid;
 	gap: 0.25em;
-	font-weight: bold;
 	min-width: 0;
+}
+
+.mw-translationqa-filters label {
+	font-weight: bold;
 }
 
 .mw-translationqa-filters select {

@@ -22,6 +22,24 @@
 		"remoteExtPath": "TranslationQA"
 	},
 	"ResourceModules": {
+		"ext.translationQA.filters": {
+			"class": "MediaWiki\\ResourceLoader\\CodexModule",
+			"packageFiles": [
+				"resources/filters.js"
+			],
+			"mwComponents": [
+				"MwUserLookup"
+			],
+			"codexComponents": [
+				"CdxLookup"
+			],
+			"dependencies": [
+				"mediawiki.api",
+				"mediawiki.language.names",
+				"mediawiki.languageselector.lookup",
+				"mediawiki.util"
+			]
+		},
 		"ext.translationQA.review": {
 			"class": "MediaWiki\\ResourceLoader\\CodexModule",
 			"codexStyleOnly": true,

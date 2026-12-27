@@ -234,6 +234,7 @@ final class SpecialTranslationQA extends SpecialPage {
 
 	/** @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters */
 	private function filterForm( array $filters ): string {
+		$this->getOutput()->addModules( 'ext.translationQA.filters' );
 		$options = '';
 		foreach ( ReviewQueue::STATES as $state ) {
 			$attributes = [ 'value' => $state->value ];
@@ -252,11 +253,17 @@ final class SpecialTranslationQA extends SpecialPage {
 		$limits = [ 'language' => Candidate::LANGUAGE_BYTES, 'group' => Candidate::GROUP_BYTES, 'translator' => 255 ];
 		foreach ( $limits as $name => $limit ) {
 			$input = Html::input( $name, $filters[$name] ?? '', 'text', [
-				'class' => 'cdx-text-input__input', 'maxlength' => $limit, 'dir' => 'auto',
+				'id' => "mw-translationqa-$name",
+				'class' => 'cdx-text-input__input',
+				'maxlength' => $limit,
+				'dir' => 'auto',
+				'autocomplete' => 'off',
 			] );
-			$content .= Html::rawElement( 'label', [],
-				Html::element( 'span', [], $this->msg( 'translationqa-' . $name )->text() ) .
-				Html::rawElement( 'span', [ 'class' => 'cdx-text-input' ], $input )
+			$content .= Html::rawElement( 'div', [ 'class' => 'mw-translationqa-filter' ],
+				Html::element( 'label', [ 'for' => "mw-translationqa-$name" ],
+					$this->msg( 'translationqa-' . $name )->text()
+				) .
+				Html::rawElement( 'div', [ 'class' => 'cdx-text-input' ], $input )
 			);
 		}
 		$content .= Html::element( 'button', [
