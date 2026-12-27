@@ -1,0 +1,16 @@
+{
+	"results": [
+		{
+			"severity": "high",
+			"verdict": "syntax",
+			"id": 2,
+			"reason": "The closing </em> tag is unmatched near <qa-neighbor>."
+		},
+		{
+			"id": 1,
+			"reason": "",
+			"verdict": "ok",
+			"severity": "none"
+		}
+	]
+}

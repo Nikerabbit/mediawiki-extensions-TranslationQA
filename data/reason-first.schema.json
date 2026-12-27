@@ -1,0 +1,52 @@
+{
+	"type": "object",
+	"properties": {
+		"results": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {
+					"id": {
+						"type": "integer"
+					},
+					"reason": {
+						"type": "string"
+					},
+					"verdict": {
+						"type": "string",
+						"enum": [
+							"ok",
+							"meaning",
+							"omission",
+							"syntax",
+							"untranslated",
+							"language",
+							"nonsense",
+							"other",
+							"source"
+						]
+					},
+					"severity": {
+						"type": "string",
+						"enum": [
+							"none",
+							"low",
+							"high"
+						]
+					}
+				},
+				"required": [
+					"id",
+					"reason",
+					"verdict",
+					"severity"
+				],
+				"additionalProperties": false
+			}
+		}
+	},
+	"required": [
+		"results"
+	],
+	"additionalProperties": false
+}
