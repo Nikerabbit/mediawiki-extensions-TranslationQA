@@ -115,26 +115,31 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( [ 'awaiting', 'awaiting' ], $this->values( 'tqa_request', 'tqr_state', 'tqr_id' ) );
 	}
 
-	public function testDispatchRecoversPartialImportBeforeDeletion(): void {
-		$scheduler = $this->queue( 4, 'fixture' );
-		$replies = [];
-		$answer = null;
+	private function dispatchFixture( int $count, ?\stdClass &$answer, array &$replies ): \Closure {
+		$scheduler = $this->queue( $count, 'fixture' );
 		$exchange = static function ( array $operation ) use ( &$replies, &$answer ) {
 			if ( $operation['action'] === 'submit' ) {
 				$path = dirname( __DIR__ ) . '/fixtures/Evaluation/screening.json';
 				foreach ( $operation['requests'] as $entry ) {
 					$replies[] = (object)[
-						'id' => $entry['id'], 'response' => json_decode( file_get_contents( $path ) ),
+						'id' => $entry['id'], 'status' => 'response',
+						'response' => json_decode( file_get_contents( $path ) ),
 					];
 				}
 				return (object)[ 'state' => 'accepted', 'batch' => 'batch_123' ];
 			}
 			return $answer;
 		};
-		$tick = function () use ( $scheduler, $exchange ) {
+		return function () use ( $scheduler, $exchange ) {
 			$dispatcher = new BatchDispatcher( $this->getDb(), $scheduler, $exchange, static fn () => null );
 			return $dispatcher->tick( $this->scan, self::NOW, 2 );
 		};
+	}
+
+	public function testDispatchRecoversPartialImportBeforeDeletion(): void {
+		$answer = null;
+		$replies = [];
+		$tick = $this->dispatchFixture( 4, $answer, $replies );
 		$this->assertSame( 'budget-blocked', $tick() );
 		$this->assertSame( [], $this->values( 'tqa_request', 'tqr_state', 'tqr_id' ) );
 		$answer = (object)[ 'state' => 'ready' ];
@@ -155,6 +160,105 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 		$answer = (object)[ 'state' => 'deleted', 'batch' => 'batch_123' ];
 		$this->assertSame( 'deleted', $tick() );
 		$this->assertSame( 'idle', $tick() );
+	}
+
+	/** @dataProvider provideTerminalBatchStates */
+	public function testDispatchIsolatesMalformedAndProviderFailures( string $state ): void {
+		$answer = (object)[ 'state' => 'ready' ];
+		$replies = [];
+		$tick = $this->dispatchFixture( 8, $answer, $replies );
+		$this->assertSame( 'accepted', $tick() );
+		$this->assertCount( 4, $replies );
+
+		$deep = (object)[];
+		for ( $i = 0; $i < 12; $i++ ) {
+			$deep = (object)[ 'nested' => $deep ];
+		}
+		$replies[0]->response = $deep;
+		$replies[2] = (object)[ 'id' => $replies[2]->id, 'status' => 'provider-failure' ];
+		$replies[3] = (object)[ 'id' => $replies[3]->id, 'status' => 'provider-failure', 'extra' => 'ignored' ];
+		$answer = (object)[ 'state' => $state, 'batch' => 'batch_123', 'replies' => $replies ];
+		foreach ( [
+			[ $replies[0], $replies[1], $replies[2] ],
+			[ $replies[0], $replies[0], $replies[2], $replies[3] ],
+			[ $replies[0], $replies[1], $replies[2], (object)[ 'id' => str_repeat( 'f', 32 ) ] ],
+			array_reverse( $replies ),
+		] as $untrusted ) {
+			$answer->replies = $untrusted;
+			$this->assertSame( 'inspect', $tick() );
+			$this->assertSame( [ 'awaiting', 'awaiting', 'awaiting', 'awaiting' ],
+				$this->values( 'tqa_request', 'tqr_state', 'tqr_id' ) );
+			$this->assertSame( [], $this->values( 'tqa_decision', 'tqd_verdict', 'tqd_member' ) );
+		}
+
+		$answer->replies = $replies;
+		$this->excluded[3] = new Exclusion( ExclusionType::UNAVAILABLE, 'read-failed' );
+		$this->assertSame( 'retry', $tick() );
+		$this->assertSame( [ 'malformed', 'awaiting', 'awaiting', 'awaiting' ],
+			$this->values( 'tqa_request', 'tqr_state', 'tqr_id' ) );
+		$this->excluded = [];
+		$this->assertSame( 'processed', $tick() );
+		$this->assertSame( [ 'malformed', 'valid', 'provider-failure', 'malformed' ],
+			$this->values( 'tqa_request', 'tqr_state', 'tqr_id' ) );
+		$this->assertSame( [ 'malformed', 'malformed', null, null, 'provider-failure', 'provider-failure',
+			'malformed', 'malformed' ], $this->values( 'tqa_item', 'tqi_state_reason' ) );
+		$this->assertCount( 2, $this->values( 'tqa_decision', 'tqd_verdict', 'tqd_member' ) );
+		$answer = null;
+		$this->assertSame( 'retry', $tick() );
+		$answer = (object)[ 'state' => 'deleted', 'batch' => 'batch_123' ];
+		$this->assertSame( 'deleted', $tick() );
+		$this->assertSame( 'idle', $tick() );
+	}
+
+	public static function provideTerminalBatchStates(): iterable {
+		foreach ( [ 'completed', 'failed', 'expired', 'cancelled' ] as $state ) {
+			yield $state => [ $state ];
+		}
+	}
+
+	/** @dataProvider provideMalformedTransportReplies */
+	public function testDispatchConsumesMalformedEnvelopeWithTrustedId( array $fields ): void {
+		$answer = (object)[ 'state' => 'ready' ];
+		$replies = [];
+		$tick = $this->dispatchFixture( 4, $answer, $replies );
+		$this->assertSame( 'accepted', $tick() );
+		$replies[0] = (object)( [ 'id' => $replies[0]->id ] + $fields );
+		$answer = (object)[ 'state' => 'completed', 'batch' => 'batch_123', 'replies' => $replies ];
+		$this->assertSame( 'processed', $tick() );
+		$this->assertSame( [ 'malformed', 'valid' ], $this->values( 'tqa_request', 'tqr_state', 'tqr_id' ) );
+		$this->assertCount( 2, $this->values( 'tqa_decision', 'tqd_verdict', 'tqd_member' ) );
+		$answer = (object)[ 'state' => 'deleted', 'batch' => 'batch_123' ];
+		$this->assertSame( 'deleted', $tick() );
+	}
+
+	public static function provideMalformedTransportReplies(): iterable {
+		yield 'explicit malformed' => [ [ 'status' => 'malformed' ] ];
+		yield 'missing response' => [ [ 'status' => 'response' ] ];
+		yield 'unknown status' => [ [ 'status' => 'unknown' ] ];
+		yield 'extra field' => [ [ 'status' => 'provider-failure', 'extra' => true ] ];
+		yield 'oversized response' => [ [ 'status' => 'response', 'response' => (object)[
+			'value' => str_repeat( 'x', 65400 ),
+		] ] ];
+	}
+
+	public function testProviderFailureStillRechecksFreshnessAndVisibility(): void {
+		$answer = (object)[ 'state' => 'ready' ];
+		$replies = [];
+		$tick = $this->dispatchFixture( 4, $answer, $replies );
+		$this->assertSame( 'accepted', $tick() );
+		foreach ( $replies as $i => $reply ) {
+			$replies[$i] = (object)[ 'id' => $reply->id, 'status' => 'provider-failure' ];
+		}
+		$this->docs[1] = 'Changed documentation';
+		$this->restricted = [ 43 ];
+		$answer = (object)[ 'state' => 'failed', 'batch' => 'batch_123', 'replies' => $replies ];
+		$this->assertSame( 'processed', $tick() );
+		$this->assertSame( [ 'stale', 'awaiting' ], $this->values( 'tqa_request', 'tqr_state', 'tqr_id' ) );
+		$this->assertSame( [ 'superseded', 'superseded', 'restricted', 'restricted' ],
+			$this->values( 'tqa_item', 'tqi_state' ) );
+		$this->assertSame( [], $this->values( 'tqa_decision', 'tqd_verdict', 'tqd_member' ) );
+		$answer = (object)[ 'state' => 'deleted', 'batch' => 'batch_123' ];
+		$this->assertSame( 'deleted', $tick() );
 	}
 
 	public function testDeferredScreeningAndRestart(): void {

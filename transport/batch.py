@@ -8,6 +8,9 @@ ENDPOINT = "/v1/chat/completions"
 PATH = "/api/v1/batches"
 MAX_REQUESTS = 50
 FINAL = {"completed", "failed", "expired", "cancelled"}
+MAX_CONTENT_BYTES = 65536
+MAX_RESPONSE_BYTES = 65400
+MAX_RESPONSE_DEPTH = 6
 
 
 @dataclass(frozen=True)
@@ -80,25 +83,68 @@ def submit(call, model, envelopes):
         return "uncertain", None
 
 
+def parse(raw):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate JSON field")
+        return result
+
+    def invalid_constant(_):
+        raise ValueError("Invalid JSON number")
+
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_constant)
+
+
+def safe_value(value, depth=0):
+    """Bound JSON containers and reject values PHP cannot safely decode."""
+    if isinstance(value, (dict, list)):
+        if depth >= MAX_RESPONSE_DEPTH:
+            return False
+        if isinstance(value, dict):
+            return all(not key.startswith("\0") and safe_value(key, depth + 1)
+                       and safe_value(item, depth + 1) for key, item in value.items())
+        return all(safe_value(item, depth + 1) for item in value)
+    if isinstance(value, str):
+        value.encode("utf-8")
+        return True
+    if type(value) in (int, float):
+        return math.isfinite(float(value))
+    return value is None or type(value) is bool
+
+
 def normalize(row):
-    """Forward only model content. MediaWiki validates individual findings."""
+    """Classify transport failures, forwarding only bounded model JSON to MediaWiki."""
     try:
-        response = row["response"]
-        choices = response["body"]["choices"]
-        if row.get("error") or response["status_code"] != 200 or len(choices) != 1:
-            return None
+        response = row.get("response")
+        if row.get("error") or not isinstance(response, dict) or response.get("status_code") != 200:
+            return {"status": "provider-failure"}
+        body = response.get("body")
+        if isinstance(body, dict) and body.get("error"):
+            return {"status": "provider-failure"}
+        choices = body.get("choices") if isinstance(body, dict) else None
+        if choices is None or choices == []:
+            return {"status": "provider-failure"}
+        if not isinstance(choices, list) or len(choices) != 1:
+            return {"status": "malformed"}
         choice = choices[0]
+        if isinstance(choice, dict) and choice.get("error"):
+            return {"status": "provider-failure"}
+        if not isinstance(choice, dict) or not isinstance(choice.get("finish_reason"), str):
+            return {"status": "malformed"}
+        if choice["finish_reason"] == "length":
+            return {"status": "malformed"}
         if choice["finish_reason"] != "stop":
-            return None
+            return {"status": "provider-failure"}
         content = choice["message"]["content"]
-        if not isinstance(content, str) or len(content) > 65536:
-            return None
-        value = json.loads(content)
-        if isinstance(value, dict) and len(encode(value)) <= 65400:
-            return value
-    except (ValueError, KeyError, TypeError, IndexError, RecursionError):
+        if not isinstance(content, str) or len(content.encode("utf-8")) > MAX_CONTENT_BYTES:
+            return {"status": "malformed"}
+        value = parse(content)
+        if isinstance(value, dict) and safe_value(value) and len(encode(value)) <= MAX_RESPONSE_BYTES:
+            return {"status": "response", "response": value}
+    except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
         pass
-    return None
+    return {"status": "malformed"}
 
 
 def poll(call, receipt):
@@ -139,7 +185,7 @@ def poll(call, receipt):
         return {"state": "inspect"}
     return {
         "state": state, "cost": cost,
-        "replies": [{"id": key, "response": found.get(key)} for key in receipt.ids],
+        "replies": [{"id": key, **found.get(key, {"status": "provider-failure"})} for key in receipt.ids],
     }
 
 

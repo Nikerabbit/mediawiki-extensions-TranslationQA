@@ -11,10 +11,13 @@ use MediaWiki\Extension\TranslationQA\Domain\ScanPage;
 use MediaWiki\Extension\TranslationQA\Domain\ScanWindow;
 
 final class SyntheticWiki implements RevisionDiscovery, ContextBuilder {
+	public function __construct( private readonly int $count ) {
+	}
+
 	public function scan( ScanWindow $window, ?int $scanId = null ): ScanPage {
 		$rows = [];
-		for ( $i = 1; $i <= 2; $i++ ) {
-			$rows[] = new Candidate( $i, $i + 20, $i + 10, time() - 200, 'synthetic', 'en', 'fi' );
+		for ( $i = 1; $i <= $this->count; $i++ ) {
+			$rows[] = new Candidate( $i, $i + 20, $i + 10, $window->start, 'synthetic', 'en', 'fi' );
 		}
 		return new ScanPage( $window, $rows, [], true );
 	}

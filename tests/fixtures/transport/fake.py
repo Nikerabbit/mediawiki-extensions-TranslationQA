@@ -86,7 +86,10 @@ def main():
 
     try:
         _, receipt = batch.submit(api, "synthetic/model", [envelope])
-        output = batch.poll(api, receipt)["replies"][0]
+        reply = batch.poll(api, receipt)["replies"][0]
+        if reply["status"] != "response":
+            fail()
+        output = {"id": reply["id"], "response": reply["response"]}
     except (ValueError, KeyError, TypeError, RecursionError):
         fail()
     sys.stdout.write(json.dumps(output, separators=(",", ":")) + "\n")

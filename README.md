@@ -246,11 +246,26 @@ MediaWiki commits membership and fingerprints before writing the envelope.
 It stores no raw payload. The importer accepts at most 65,536 bytes, matches
 the scan and pending request, checks original visibility and rebuilds current
 inputs before committing all decisions atomically. An invalid envelope
-leaves the request pending. A malformed correlated result fails the batch.
-A changed input discards the batch. A temporary read failure permits retrying
+leaves the request pending. A malformed correlated result fails its screening request.
+A changed input discards that request. A temporary read failure permits retrying
 the same reply. If delivery is uncertain the request stays awaiting and is
-never automatically resubmitted. Real recovery and reconciliation require
-the provider protocol. The offline exchange stops at screening.
+never automatically resubmitted. Use a separate fresh database for the dispatcher simulation below. The offline exchange stops at screening.
+
+## Simulated dispatcher
+
+The integration workflow runs six separate invocations of
+`Exchange.php --simulate SOCKET` against `tests/fixtures/transport/simulate.py`
+on a disposable wiki with `TQA_SYNTHETIC=1`. The simulator exercises
+gateway dispatch with synthetic provider responses. It blocks the first
+budget check, accepts two screening requests in one batch, waits, imports
+four decisions, acknowledges deletion and checks that the queue is idle.
+See the [integration workflow](.github/workflows/qa.yml) for the commands.
+
+The dispatcher only accepts fixture scans. One writer may have one batch
+outstanding per scan. A failed preflight leaves work ready. The dispatcher
+commits reservations before handing off requests. If the batch ID cannot
+be recorded, the next tick stops for inspection. Polling and cleanup can
+continue with an exhausted budget.
 
 ## Offline OpenRouter batch protocol
 
@@ -259,32 +274,47 @@ Chat Completions batch. The fake injects a simulated API. There is no
 HTTP client, secret or network access in the adapter. Run its tests with
 `python3 -B -m unittest discover -s tests/fixtures/transport`.
 
-- Submit once. A verified 402 pauses new work. A lost acknowledgement or
+- Submit once. A 402 after reservation requires inspection. A lost acknowledgement or
   ambiguous error requires inspection. Never create a replacement batch
   automatically.
 - Save the returned batch ID and ordered correlation IDs before polling.
-  The tests exercise restoring this receipt. MediaWiki receipt storage
-  uses BatchReceipt. Connecting it to a live dispatcher remains future work.
+  MediaWiki restores the receipt through `BatchReceipt` on each tick.
 - Poll the same batch roughly once per minute. Back off on 429 and server
   errors. A completed batch can still be waiting for its inline results.
-  Unexpected or duplicate IDs require inspection. Partial terminal results
-  preserve successful replies. Failed or truncated entries give the existing
-  importer a null response, which it rejects without generating a finding.
+  The gateway restores submission order. Unknown or duplicate IDs and
+  missing entries in completed batches require inspection before import.
+  Failed, expired or cancelled batches preserve successful replies and
+  classify missing entries as provider failures.
+- Each ordered reply has an `id` and `status`. Only the `response` status carries
+  a bounded response object for MediaWiki to validate. Both `malformed` and
+  `provider-failure` carry no response. Provider errors and unavailable
+  inference, including non-`stop` finish reasons other than `length`, are
+  provider failures. Truncated completions (`length`) and unsafe, invalid or
+  oversized model JSON are malformed. Neither failure carries provider text.
+  A malformed reply with a trusted ID fails only that request. MediaWiki
+  checks all IDs in order before importing any results.
 - Only delete remote artifacts after every reply has been consumed or
   deliberately discarded. A retryable import must keep its batch available.
   Retry cleanup independently. The caller owns these transitions.
 
 
-## Future OpenRouter service
+## Isolated transport
 
-Keep networking outside MediaWiki. The planned transport runs as a separate
-identity in a locked-down service or container. It reads approved queries and
-returns bounded responses through private one-way channels. It has no wiki
-database, repository or configuration access. Only the transport side may
-reach OpenRouter through a fixed HTTPS gateway. MediaWiki owns scheduling,
-request correlation, validation and cleanup. Treat every response as untrusted.
+The scheduler sends one bounded JSON operation to the Python worker over
+`/run/translationqa/gateway.sock`. The worker validates the configured model,
+prompt, schema and request structure. MediaWiki validates results and owns
+the decision to delete a batch.
 
-Live transport, gateway enforcement, administrator review are
-later milestones. No API credentials are required.
+The worker makes HTTP requests over `/run/openrouter/api.sock` only. The site
+must supply a restricted reverse proxy that sets authentication, verifies
+OpenRouter TLS and permits only key status, batch creation, polling and
+cleanup. Keep the API key and network access out of the worker. Use a
+dedicated workspace because batch ID syntax cannot establish ownership.
+A configured proxy can incur charges.
+
+Deploy the worker and its matching prompt and schema together. The worker
+reads `TQA_MODEL`, `TQA_CEILING` (USD) and `TQA_RESET` (`never` or `monthly`).
+The dry-run worker has no connection to the service. Live scheduling and
+administrator review remain separate steps.
 
 Licensed under GPL-2.0-or-later. See [COPYING](COPYING).

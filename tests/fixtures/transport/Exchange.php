@@ -1,7 +1,9 @@
 <?php
 namespace MediaWiki\Extension\TranslationQA\Tests\Fixtures\Transport;
 
+use MediaWiki\Extension\TranslationQA\Scheduling\BatchDispatcher;
 use MediaWiki\Extension\TranslationQA\Scheduling\BatchScheduler;
+use MediaWiki\Extension\TranslationQA\Scheduling\GatewayClient;
 use MediaWiki\Extension\TranslationQA\Storage\RequestStore;
 use MediaWiki\Extension\TranslationQA\Storage\ScanStore;
 use MediaWiki\Maintenance\Maintenance;
@@ -13,6 +15,7 @@ class Exchange extends Maintenance {
 		$this->addDescription( 'Exchange a synthetic TranslationQA transport envelope.' );
 		$this->addOption( 'export', 'Export one synthetic screening envelope.' );
 		$this->addOption( 'import', 'Import one synthetic screening response from stdin.' );
+		$this->addOption( 'simulate', 'Run one dispatcher tick against a test Unix socket.', false, true );
 		$this->requireExtension( 'TranslationQA' );
 	}
 
@@ -22,12 +25,13 @@ class Exchange extends Maintenance {
 		}
 		$export = $this->hasOption( 'export' );
 		$import = $this->hasOption( 'import' );
-		if ( $export === $import ) {
+		$simulate = $this->hasOption( 'simulate' );
+		if ( (int)$export + (int)$import + (int)$simulate !== 1 ) {
 			return false;
 		}
 
 		require_once __DIR__ . '/SyntheticWiki.php';
-		$wiki = new SyntheticWiki();
+		$wiki = new SyntheticWiki( $simulate ? 4 : 2 );
 		$db = $this->getPrimaryDB();
 		$now = time();
 		$scans = new ScanStore( $db );
@@ -45,7 +49,25 @@ class Exchange extends Maintenance {
 			return true;
 		}
 
-		$status = $scheduler->importScreening( $scan, $now, stream_get_contents( STDIN, 65537 ) ?: '' );
+		if ( $simulate ) {
+			$lock = 'TranslationQA:fixture:' . sha1( $db->getDomainID() );
+			if ( !$db->lock( $lock, __METHOD__, 0 ) ) {
+				return false;
+			}
+			try {
+				$scans->advance( $scan, $wiki, $now, 1, 10 );
+				$client = new GatewayClient( $this->getOption( 'simulate' ) );
+				$dispatcher = new BatchDispatcher(
+					$db, $scheduler, $client->exchange( ... ), fn () => $this->commitTransactionRound( __METHOD__ )
+				);
+				$status = $dispatcher->tick( $scan, $now, 2 );
+				$this->commitTransactionRound( __METHOD__ );
+			} finally {
+				$db->unlock( $lock, __METHOD__ );
+			}
+		} else {
+			$status = $scheduler->importScreening( $scan, $now, stream_get_contents( STDIN, 65537 ) ?: '' );
+		}
 		$this->commitTransactionRound( __METHOD__ );
 		$decisions = $db->newSelectQueryBuilder()->select( 'COUNT(*)' )->from( 'tqa_decision' )
 			->join( 'tqa_member', null, 'tqd_member = tqm_id' )

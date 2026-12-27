@@ -57,15 +57,81 @@ class BatchTest(unittest.TestCase):
         result = batch.poll(self.api, self.receipt)
         self.assertEqual(result["cost"], 0.012)
         self.assertEqual(result["replies"], [
-            dict(id=self.ids[0], response=None), dict(id=self.ids[1], response={"results": []})])
+            dict(id=self.ids[0], status="provider-failure"),
+            dict(id=self.ids[1], status="response", response={"results": []})])
         choice["finish_reason"] = "length"
-        self.assertIsNone(batch.normalize(row))
+        self.assertEqual(batch.normalize(row), {"status": "malformed"})
         self.data["status"] = "completed"
         for rows in ([row], [row, row], [dict(custom_id="unknown"), row]):
             self.data["results"] = rows
             self.assertEqual(batch.poll(self.api, self.receipt)["state"], "inspect")
         self.data["id"] = "batch_other"
         self.assertEqual(batch.poll(self.api, self.receipt)["state"], "inspect")
+
+    def test_bad_content_is_isolated_from_a_good_sibling(self):
+        good = '{"results":[{"id":1,"reason":"","verdict":"ok","severity":"none"}]}'
+        nested = '{"x":' * 13 + '0' + '}' * 13
+        bad_contents = [
+            nested, '{"x":' * 12 + '0' + '}' * 12, '{"x":' * 9 + '0' + '}' * 9,
+            '{"\\u0000key":1}', '{"x":{"\\u0000key":1}}',
+            '{"x":NaN}', '{"x":Infinity}', '{"x":1e400}', '{"x":1,"x":2}',
+            '{"x":' + '9' * 400 + '}',
+            '{"x":{"y":1,"y":2}}', '{"x":"\\ud800"}', '{"x":',
+            '{"x":"' + '\ud800' + '"}',
+            '{"x":"' + 'é' * 32768 + '"}', '{"x":"' + '\\u0001' * 11000 + '"}',
+            '{"x":"' + 'a' * 65400 + '"}',
+            '[]',
+        ]
+        for content in bad_contents:
+            with self.subTest(content=content[:60]):
+                rows = []
+                for key, text in zip(self.ids, (content, good)):
+                    choice = dict(finish_reason="stop", message=dict(content=text))
+                    rows.append(dict(custom_id=key, response=dict(status_code=200, body=dict(choices=[choice]))))
+                self.data.update(status="completed", results=rows)
+                self.api.return_value = (200, self.data)
+                result = batch.poll(self.api, self.receipt)
+                self.assertEqual(result["state"], "completed")
+                self.assertEqual(result["replies"], [
+                    dict(id=self.ids[0], status="malformed"),
+                    dict(id=self.ids[1], status="response", response=json.loads(good)),
+                ])
+                # The complete gateway reply must itself be encodable.
+                batch.encode(result)
+
+    def test_depth_limit_accepts_boundary_and_rejects_next_container(self):
+        for depth, status in ((6, "response"), (7, "malformed")):
+            content = '{"x":' * depth + '0' + '}' * depth
+            row = {"response": {"status_code": 200, "body": {"choices": [
+                {"finish_reason": "stop", "message": {"content": content}}]}}}
+            self.assertEqual(batch.normalize(row)["status"], status)
+
+    def test_classifies_failures_and_preserves_partial_terminal_success(self):
+        choice = dict(finish_reason="stop", message=dict(content='{"results":[]}'))
+        row = dict(custom_id=self.ids[1], response=dict(status_code=200, body=dict(choices=[choice])))
+        for state in ("failed", "expired", "cancelled"):
+            self.data.update(status=state, results=[row])
+            self.api.return_value = (200, self.data)
+            self.assertEqual(batch.poll(self.api, self.receipt)["replies"], [
+                dict(id=self.ids[0], status="provider-failure"),
+                dict(id=self.ids[1], status="response", response={"results": []}),
+            ])
+        for bad in (
+            {"error": {"message": "private provider detail"}},
+            {"response": {"status_code": 503}},
+            {"response": {"status_code": 200, "body": {"choices": [{"error": {"code": 503}}]}}},
+            {"response": {"status_code": 200, "body": {"error": {"message": "private"}}}},
+            {"response": {"status_code": 200, "body": {"choices": []}}},
+            {"response": {"status_code": 200, "body": {"choices": [
+                {"finish_reason": "error", "message": {"content": "private"}}]}}},
+        ):
+            self.assertEqual(batch.normalize(bad), {"status": "provider-failure"})
+        for bad in (
+            {"response": {"status_code": 200, "body": {"choices": [{}]}}},
+            {"response": {"status_code": 200, "body": {"choices": [
+                {"finish_reason": "length", "message": {"content": "{}"}}]}}},
+        ):
+            self.assertEqual(batch.normalize(bad), {"status": "malformed"})
 
     def test_cleanup(self):
         self.api.return_value = (409, {})

@@ -196,16 +196,28 @@ jobs:
       - name: Test offline batch protocol
         run: python3 -B -m unittest discover -s extensions/TranslationQA/tests/fixtures/transport
 
-      - name: Screen synthetic inputs across independent processes
+      - name: Dispatch a simulated provider batch across independent processes
         run: |
           set -euo pipefail
           export TQA_SYNTHETIC=1
           transport=extensions/TranslationQA/tests/fixtures/transport
-          exchange() {
-            php maintenance/run.php "./$transport/Exchange.php" "$@"
+          sock="$RUNNER_TEMP/fixture.sock"
+          python3 -I -B "$transport/simulate.py" "$sock" &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for n in {1..100}; do
+            if [[ -S "$sock" ]]; then break; fi
+            sleep 0.05
+          done
+          tick() {
+            php maintenance/run.php "./$transport/Exchange.php" --simulate "$sock" |
+              jq -e --arg state "$1" --argjson count "$2" '.status == $state and .decisions == $count'
           }
-          reply=$(exchange --export | python3 -I "$transport/fake.py")
-          repeat=$(exchange --export)
-          test -z "$repeat"
-          exchange --import <<< "$reply" | jq -e '.status == "valid" and .decisions == 2'
-          exchange --import <<< "$reply" | jq -e '.status == "ignored" and .decisions == 2'
+          tick budget-blocked 0
+          tick accepted 0
+          tick waiting 0
+          tick processed 4
+          tick deleted 4
+          tick idle 4
+          wait "$server"
+          trap - EXIT

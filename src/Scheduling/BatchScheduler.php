@@ -95,16 +95,26 @@ final readonly class BatchScheduler {
 		return $requests;
 	}
 
-	/** Invalid envelopes cannot consume a request. A malformed correlated result fails the whole batch. */
+	/** Invalid envelopes cannot consume a request. */
 	public function importScreening( int $scan, int $now, string $json ): string {
 		$envelope = strlen( $json ) <= ModelRequest::MAX_BYTES ? json_decode( $json, false, 10 ) : null;
 		if ( !$envelope instanceof \stdClass || count( get_object_vars( $envelope ) ) !== 2 ||
-			!is_string( $envelope->id ?? null ) || !preg_match( '/^[a-f0-9]{32}$/D', $envelope->id ) ||
+			!is_string( $envelope->id ?? null ) ||
 			!property_exists( $envelope, 'response' )
 		) {
 			return 'invalid-envelope';
 		}
-		$rows = $this->store->awaiting( $scan, $envelope->id );
+		return $this->importScreeningDecoded( $scan, $now, $envelope->id, $envelope->response );
+	}
+
+	/** Import a correlated result after the caller validates batch membership. */
+	public function importScreeningDecoded(
+		int $scan, int $now, string $id, mixed $response, bool $providerFailure = false
+	): string {
+		if ( !preg_match( '/^[a-f0-9]{32}$/D', $id ) ) {
+			return 'invalid-envelope';
+		}
+		$rows = $this->store->awaiting( $scan, $id );
 		if ( !$rows ) {
 			return 'ignored';
 		}
@@ -114,7 +124,8 @@ final readonly class BatchScheduler {
 			return $failure->type === ExclusionType::UNAVAILABLE ? 'retry' : 'ignored';
 		}
 		$current = [];
-		$response = ModelResponse::fromDecoded( count( $rows ), $envelope->response );
+		$response = $providerFailure
+			? ModelResponse::providerFailure() : ModelResponse::fromDecoded( count( $rows ), $response );
 		foreach ( $rows as $row ) {
 			$context = $this->prepare( $row, Stage::SCREENING, $now );
 			if ( $context instanceof Exclusion && $context->type === ExclusionType::UNAVAILABLE ) {

@@ -11,6 +11,9 @@ use Wikimedia\Rdbms\IDatabase;
 
 /** One single-writer tick. No database transaction spans a transport call. */
 final readonly class BatchDispatcher {
+	// Match transport/batch.py and leave room for the ID and status in a 64 KiB envelope.
+	private const MAX_RESPONSE_BYTES = 65400;
+
 	/**
 	 * @param IDatabase $db
 	 * @param BatchScheduler $scheduler
@@ -75,17 +78,27 @@ final readonly class BatchDispatcher {
 			return 'inspect';
 		}
 		// The gateway normalizes provider order. Validate the entire membership before applying any item.
-		$encoded = [];
 		foreach ( $answer->replies as $i => $reply ) {
-			if ( !$reply instanceof stdClass || ( $reply->id ?? null ) !== $operation['ids'][$i] ||
-				!property_exists( $reply, 'response' ) || count( get_object_vars( $reply ) ) !== 2
-			) {
+			if ( !$reply instanceof stdClass || ( $reply->id ?? null ) !== $operation['ids'][$i] ) {
 				return 'inspect';
 			}
-			$encoded[] = json_encode( $reply, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR );
 		}
-		foreach ( $encoded as $json ) {
-			$status = $this->scheduler->importScreening( $scan, $now, $json );
+		foreach ( $answer->replies as $reply ) {
+			$fields = count( get_object_vars( $reply ) );
+			$providerFailure = $fields === 2 && ( $reply->status ?? null ) === 'provider-failure';
+			$response = null;
+			if ( $fields === 3 && ( $reply->status ?? null ) === 'response' &&
+				property_exists( $reply, 'response' )
+			) {
+				// Bound each decoded response without decoding it again.
+				$json = json_encode( $reply->response, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES, 8 );
+				if ( $json !== false && strlen( $json ) <= self::MAX_RESPONSE_BYTES ) {
+					$response = $reply->response;
+				}
+			}
+			$status = $this->scheduler->importScreeningDecoded(
+				$scan, $now, $reply->id, $response, $providerFailure
+			);
 			if ( $status === 'retry' || $status === 'invalid-envelope' ) {
 				return 'retry';
 			}
