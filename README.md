@@ -212,6 +212,69 @@ relationships. Production cleanup and administration are still pending.
 Plan for filtering and aggregating reports by message group. Choose composite
 indexes after checking the review queries against representative MariaDB data.
 
+## Offline screening exchange
+
+Use a fresh disposable wiki with the updated schema. The updater adds a
+nullable unique correlation ID to `tqa_request`. Run the updater before
+using this revision with an older development database. The regular worker
+continues to group dry-run requests without dispatching them.
+
+From the MediaWiki root, run this once on a fresh fixture scan with Bash
+and Python 3. The test command uses synthetic inputs and a separate scan.
+Only the opaque ID and bounded chat body go to the standalone process.
+
+```bash
+set -euo pipefail
+export TQA_SYNTHETIC=1
+transport=extensions/TranslationQA/tests/fixtures/transport
+exchange() {
+    php maintenance/run.php "./$transport/Exchange.php" "$@"
+}
+reply=$(exchange --export | python3 -I "$transport/fake.py")
+exchange --import <<< "$reply"
+exchange --import <<< "$reply"
+```
+
+The first import returns `valid` and two decisions. The duplicate returns
+`ignored` with the same count. The fake deliberately reverses item order.
+A repeated export has no output once the two synthetic items are reserved.
+Only the fixture scan can export. The fake uses standard input and output
+without MediaWiki or credentials. Process separation alone provides no
+OS confinement.
+
+MediaWiki commits membership and fingerprints before writing the envelope.
+It stores no raw payload. The importer accepts at most 65,536 bytes, matches
+the scan and pending request, checks original visibility and rebuilds current
+inputs before committing all decisions atomically. An invalid envelope
+leaves the request pending. A malformed correlated result fails the batch.
+A changed input discards the batch. A temporary read failure permits retrying
+the same reply. If delivery is uncertain the request stays awaiting and is
+never automatically resubmitted. Real recovery and reconciliation require
+the provider protocol. The offline exchange stops at screening.
+
+## Offline OpenRouter batch protocol
+
+`transport/batch.py` maps up to 50 screening envelopes to one inline
+Chat Completions batch. The fake injects a simulated API. There is no
+HTTP client, secret or network access in the adapter. Run its tests with
+`python3 -B -m unittest discover -s tests/fixtures/transport`.
+
+- Submit once. A verified 402 pauses new work. A lost acknowledgement or
+  ambiguous error requires inspection. Never create a replacement batch
+  automatically.
+- Save the returned batch ID and ordered correlation IDs before polling.
+  The tests exercise restoring this receipt. MediaWiki receipt storage
+  uses BatchReceipt. Connecting it to a live dispatcher remains future work.
+- Poll the same batch roughly once per minute. Back off on 429 and server
+  errors. A completed batch can still be waiting for its inline results.
+  Unexpected or duplicate IDs require inspection. Partial terminal results
+  preserve successful replies. Failed or truncated entries give the existing
+  importer a null response, which it rejects without generating a finding.
+- Only delete remote artifacts after every reply has been consumed or
+  deliberately discarded. A retryable import must keep its batch available.
+  Retry cleanup independently. The caller owns these transitions.
+
+
 ## Future OpenRouter service
 
 Keep networking outside MediaWiki. The planned transport runs as a separate
@@ -219,9 +282,9 @@ identity in a locked-down service or container. It reads approved queries and
 returns bounded responses through private one-way channels. It has no wiki
 database, repository or configuration access. Only the transport side may
 reach OpenRouter through a fixed HTTPS gateway. MediaWiki owns scheduling,
-spend reservations, validation and cleanup. Treat every response as untrusted.
+request correlation, validation and cleanup. Treat every response as untrusted.
 
-Transport, spending controls, administrator review are
+Live transport, gateway enforcement, administrator review are
 later milestones. No API credentials are required.
 
 Licensed under GPL-2.0-or-later. See [COPYING](COPYING).

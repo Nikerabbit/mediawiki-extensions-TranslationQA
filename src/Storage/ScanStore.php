@@ -17,13 +17,16 @@ final readonly class ScanStore {
 	public function __construct( private IDatabase $db ) {
 	}
 
-	public function start( int $now ): int {
+	public function start( int $now, string $mode = 'dry-run' ): int {
+		if ( !in_array( $mode, [ 'dry-run', 'fixture' ], true ) ) {
+			throw new RuntimeException( 'Unknown scan mode' );
+		}
 		$id = $this->db->newSelectQueryBuilder()
-			->select( 'tqs_id' )->from( 'tqa_scan' )->where( [ 'tqs_mode' => 'dry-run' ] )
+			->select( 'tqs_id' )->from( 'tqa_scan' )->where( [ 'tqs_mode' => $mode ] )
 			->caller( __METHOD__ )->fetchField();
 		if ( $id === false ) {
 			$this->db->newInsertQueryBuilder()->insertInto( 'tqa_scan' )->row( [
-				'tqs_mode' => 'dry-run',
+				'tqs_mode' => $mode,
 				'tqs_started' => $this->db->timestamp( $now ),
 				'tqs_watermark' => $this->db->timestamp( $now ),
 				'tqs_exclusions' => '{}',

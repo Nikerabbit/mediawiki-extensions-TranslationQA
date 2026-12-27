@@ -12,6 +12,9 @@ CREATE TABLE /*_*/tqa_request (
   tqr_state VARBINARY(32) NOT NULL,
   tqr_created BINARY(14) NOT NULL,
   tqr_restricted BINARY(14) DEFAULT NULL,
+  tqr_correlation VARBINARY(32) DEFAULT NULL,
+  tqr_batch VARBINARY(128) DEFAULT NULL,
   INDEX tqr_scan_stage_created (tqr_scan, tqr_stage, tqr_created),
+  UNIQUE INDEX tqr_correlation (tqr_correlation),
   PRIMARY KEY (tqr_id)
 ) /*$wgDBTableOptions*/;

@@ -56,6 +56,18 @@
 				"comment": "Time an input dependency first became restricted.",
 				"type": "mwtimestamp",
 				"options": { "notnull": false }
+			},
+			{
+				"name": "tqr_correlation",
+				"comment": "Opaque lowercase hexadecimal correlation value for the request.",
+				"type": "binary",
+				"options": { "notnull": false, "length": 32 }
+			},
+			{
+				"name": "tqr_batch",
+				"comment": "Remote batch ID until cleanup is acknowledged.",
+				"type": "binary",
+				"options": { "notnull": false, "length": 128 }
 			}
 		],
 		"pk": [ "tqr_id" ],
@@ -64,6 +76,11 @@
 				"name": "tqr_scan_stage_created",
 				"columns": [ "tqr_scan", "tqr_stage", "tqr_created" ],
 				"unique": false
+			},
+			{
+				"name": "tqr_correlation",
+				"columns": [ "tqr_correlation" ],
+				"unique": true
 			}
 		]
 	}

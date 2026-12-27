@@ -9,7 +9,11 @@ CREATE TABLE /*_*/tqa_request (
   tqr_prompt_version BLOB NOT NULL,
   tqr_schema_version BLOB NOT NULL,
   tqr_state BLOB NOT NULL, tqr_created BLOB NOT NULL,
-  tqr_restricted BLOB DEFAULT NULL
+  tqr_restricted BLOB DEFAULT NULL,
+  tqr_correlation BLOB DEFAULT NULL,
+  tqr_batch BLOB DEFAULT NULL
 );
 
 CREATE INDEX tqr_scan_stage_created ON /*_*/tqa_request (tqr_scan, tqr_stage, tqr_created);
+
+CREATE UNIQUE INDEX tqr_correlation ON /*_*/tqa_request (tqr_correlation);

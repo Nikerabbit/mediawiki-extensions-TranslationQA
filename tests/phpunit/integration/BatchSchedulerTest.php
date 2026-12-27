@@ -14,13 +14,17 @@ use MediaWiki\Extension\TranslationQA\Domain\ScanWindow;
 use MediaWiki\Extension\TranslationQA\Domain\Stage;
 use MediaWiki\Extension\TranslationQA\Evaluation\ModelRequest;
 use MediaWiki\Extension\TranslationQA\Evaluation\ModelResponse;
+use MediaWiki\Extension\TranslationQA\Scheduling\BatchDispatcher;
 use MediaWiki\Extension\TranslationQA\Scheduling\BatchScheduler;
+use MediaWiki\Extension\TranslationQA\Storage\BatchReceipt;
 use MediaWiki\Extension\TranslationQA\Storage\RequestStore;
 use MediaWiki\Extension\TranslationQA\Storage\ScanStore;
 use MediaWiki\Extension\TranslationQA\Tests\Fixtures\Evaluation\FakeModelProvider;
 use MediaWikiIntegrationTestCase;
 
 /**
+ * @covers \MediaWiki\Extension\TranslationQA\Scheduling\BatchDispatcher
+ * @covers \MediaWiki\Extension\TranslationQA\Storage\BatchReceipt
  * @covers \MediaWiki\Extension\TranslationQA\Scheduling\BatchScheduler
  * @covers \MediaWiki\Extension\TranslationQA\Storage\RequestStore
  * @group Database
@@ -29,15 +33,17 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 	private const NOW = 1767225900;
 	private int $scan;
 	private RequestStore $store;
+	private RevisionDiscovery $reader;
+	private ContextBuilder $builder;
 	private array $restricted = [];
 	private array $excluded = [];
 	private array $text = [];
 	private array $docs = [];
 
-	private function queue( int $count ): BatchScheduler {
+	private function queue( int $count, string $mode = 'dry-run' ): BatchScheduler {
 		$scans = new ScanStore( $this->getDb() );
 		$this->store = new RequestStore( $this->getDb() );
-		$this->scan = $scans->start( self::NOW - 300 );
+		$this->scan = $scans->start( self::NOW - 300, $mode );
 		$reader = $this->createStub( RevisionDiscovery::class );
 		$reader->method( 'scan' )->willReturnCallback( static function ( ScanWindow $window ) use ( $count ) {
 			$rows = [];
@@ -60,6 +66,8 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 			return new PreparedContext( $candidate, $input, $id + 30, [ $id + 40 ] );
 		} );
 		$scans->advance( $this->scan, $reader, self::NOW, 300, 10 );
+		$this->reader = $reader;
+		$this->builder = $builder;
 		return new BatchScheduler( $this->store, $reader, $builder );
 	}
 
@@ -79,8 +87,124 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 		return $provider->evaluate( [ $request ] )[$request->requestId];
 	}
 
+	private function send( BatchScheduler $scheduler ): string {
+		$json = $scheduler->exportScreening( $this->scan, self::NOW, 2, 10 );
+		$this->assertNotNull( $json );
+		$export = json_decode( $json, true, flags: JSON_THROW_ON_ERROR );
+		$this->assertSame( [ 'id', 'body' ], array_keys( $export ) );
+		$this->assertMatchesRegularExpression( '/^[a-f0-9]{32}$/D', $export['id'] );
+		$items = json_decode( $export['body']['messages'][1]['content'], true, flags: JSON_THROW_ON_ERROR );
+		$this->assertSame( [ 1, 2 ], array_column( $items, 'id' ) );
+		$this->assertSame( [ 'id', 'sourceLanguage', 'language', 'source', 'translation', 'documentation' ],
+			array_keys( $items[0] ) );
+		$data = file_get_contents( dirname( __DIR__ ) . '/fixtures/Evaluation/screening.json' );
+		return json_encode( [ 'id' => $export['id'], 'response' => json_decode( $data ) ], JSON_THROW_ON_ERROR );
+	}
+
+	public function testDispatchLostAcknowledgementStopsSubmission(): void {
+		$scheduler = $this->queue( 4, 'fixture' );
+		$called = [];
+		$send = static function ( array $operation ) use ( &$called ) {
+			$called[] = $operation['action'];
+			return $operation['action'] === 'budget' ? (object)[ 'state' => 'ready' ] : null;
+		};
+		$dispatch = new BatchDispatcher( $this->getDb(), $scheduler, $send, static fn () => null );
+		$this->assertSame( 'inspect', $dispatch->tick( $this->scan, self::NOW, 2 ) );
+		$this->assertSame( 'inspect', $dispatch->tick( $this->scan, self::NOW + 60, 2 ) );
+		$this->assertSame( [ 'budget', 'submit' ], $called );
+		$this->assertSame( [ 'awaiting', 'awaiting' ], $this->values( 'tqa_request', 'tqr_state', 'tqr_id' ) );
+	}
+
+	public function testDispatchRecoversPartialImportBeforeDeletion(): void {
+		$scheduler = $this->queue( 4, 'fixture' );
+		$replies = [];
+		$answer = null;
+		$exchange = static function ( array $operation ) use ( &$replies, &$answer ) {
+			if ( $operation['action'] === 'submit' ) {
+				$path = dirname( __DIR__ ) . '/fixtures/Evaluation/screening.json';
+				foreach ( $operation['requests'] as $entry ) {
+					$replies[] = (object)[
+						'id' => $entry['id'], 'response' => json_decode( file_get_contents( $path ) ),
+					];
+				}
+				return (object)[ 'state' => 'accepted', 'batch' => 'batch_123' ];
+			}
+			return $answer;
+		};
+		$tick = function () use ( $scheduler, $exchange ) {
+			$dispatcher = new BatchDispatcher( $this->getDb(), $scheduler, $exchange, static fn () => null );
+			return $dispatcher->tick( $this->scan, self::NOW, 2 );
+		};
+		$this->assertSame( 'budget-blocked', $tick() );
+		$this->assertSame( [], $this->values( 'tqa_request', 'tqr_state', 'tqr_id' ) );
+		$answer = (object)[ 'state' => 'ready' ];
+		$this->assertSame( 'accepted', $tick() );
+		$this->assertCount( 2, $replies );
+		$answer = (object)[ 'state' => 'completed', 'batch' => 'batch_123', 'replies' => array_reverse( $replies ) ];
+		$this->assertSame( 'inspect', $tick() );
+		$this->assertSame( [], $this->values( 'tqa_decision', 'tqd_verdict', 'tqd_member' ) );
+		$answer->replies = $replies;
+		$this->excluded[3] = new Exclusion( ExclusionType::UNAVAILABLE, 'read-failed' );
+		$this->assertSame( 'retry', $tick() );
+		$this->assertCount( 2, $this->values( 'tqa_decision', 'tqd_verdict', 'tqd_member' ) );
+		$this->excluded = [];
+		$this->assertSame( 'processed', $tick() );
+		$this->assertCount( 4, $this->values( 'tqa_decision', 'tqd_verdict', 'tqd_member' ) );
+		$answer = null;
+		$this->assertSame( 'retry', $tick() );
+		$answer = (object)[ 'state' => 'deleted', 'batch' => 'batch_123' ];
+		$this->assertSame( 'deleted', $tick() );
+		$this->assertSame( 'idle', $tick() );
+	}
+
+	public function testDeferredScreeningAndRestart(): void {
+		$reply = $this->send( $this->queue( 2, 'fixture' ) );
+		$receipt = new BatchReceipt( $this->getDb(), $this->scan );
+		$this->assertSame( 'inspect', $receipt->resume()['action'] );
+		$this->assertFalse( $receipt->acknowledge( 'batch_123', [ 'unknown' ] ) );
+		$this->assertTrue( $receipt->acknowledge( 'batch_123', [ json_decode( $reply )->id ] ) );
+		$receipt = new BatchReceipt( $this->getDb(), $this->scan );
+		$this->assertSame( 'poll', $receipt->resume()['action'] );
+		$this->assertFalse( $receipt->deleted( 'batch_123' ) );
+		$receiver = new BatchScheduler( new RequestStore( $this->getDb() ), $this->reader, $this->builder );
+		$this->assertNull( $receiver->exportScreening( $this->scan, self::NOW, 2, 10 ) );
+		$this->assertSame( [ 'awaiting', 'awaiting' ], $this->values( 'tqa_item', 'tqi_state' ) );
+		foreach ( [ '{', str_repeat( 'x', 65537 ), '{"id":"bad","response":{}}' ] as $invalid ) {
+			$this->assertSame( 'invalid-envelope', $receiver->importScreening( $this->scan, self::NOW, $invalid ) );
+		}
+		$this->assertSame( 'ignored', $receiver->importScreening( $this->scan + 1, self::NOW, $reply ) );
+		$this->excluded[1] = new Exclusion( ExclusionType::UNAVAILABLE, 'read-failed' );
+		$this->assertSame( 'retry', $receiver->importScreening( $this->scan, self::NOW, $reply ) );
+		$this->excluded = [];
+		$this->assertSame( 'valid', $receiver->importScreening( $this->scan, self::NOW, $reply ) );
+		$this->assertSame( 'ignored', $receiver->importScreening( $this->scan, self::NOW, $reply ) );
+		$this->assertSame( 'cleanup', $receipt->resume()['action'] );
+		$this->assertTrue( $receipt->deleted( 'batch_123' ) );
+		$this->assertSame( 'idle', $receipt->resume()['action'] );
+		$this->assertSame( [ 'accepted', 'needs-confirmation' ], $this->values( 'tqa_item', 'tqi_state' ) );
+		$this->assertSame( [ 'ok', 'syntax' ], $this->values( 'tqa_decision', 'tqd_verdict', 'tqd_member' ) );
+	}
+
+	public function testMalformedAndChangedScreeningBatches(): void {
+		$scheduler = $this->queue( 6, 'fixture' );
+		$first = $this->send( $scheduler );
+		$second = $this->send( $scheduler );
+		$third = $this->send( $scheduler );
+		$this->docs[3] = 'Changed documentation';
+		$this->assertSame( 'stale', $scheduler->importScreening( $this->scan, self::NOW, $second ) );
+		$this->restricted = [ 45 ];
+		$this->assertSame( 'ignored', $scheduler->importScreening( $this->scan, self::NOW, $third ) );
+		$invalid = str_replace( '"id":2', '"id":1', $first );
+		$this->assertSame( 'malformed', $scheduler->importScreening( $this->scan, self::NOW, $invalid ) );
+		$this->assertSame( 'ignored', $scheduler->importScreening( $this->scan, self::NOW, $first ) );
+		$this->assertSame( [], $this->values( 'tqa_decision', 'tqd_reason', 'tqd_member' ) );
+		$this->assertSame( [ 'failed', 'failed', 'superseded', 'superseded', 'restricted', 'restricted' ],
+			$this->values( 'tqa_item', 'tqi_state' ) );
+	}
+
 	public function testDryRunPartialQueueAndSizeBoundary(): void {
 		$scheduler = $this->queue( 4 );
+		$this->assertNull( $scheduler->exportScreening( $this->scan, self::NOW, 2, 10 ) );
 		$this->text[1] = str_repeat( "\x01", 4096 );
 		$this->docs[1] = str_repeat( "\x01", 2048 );
 		$this->text[2] = str_repeat( "\x01", 3900 );

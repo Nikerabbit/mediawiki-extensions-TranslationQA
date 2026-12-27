@@ -12,7 +12,11 @@ CREATE TABLE tqa_request (
   tqr_state TEXT NOT NULL,
   tqr_created TIMESTAMPTZ NOT NULL,
   tqr_restricted TIMESTAMPTZ DEFAULT NULL,
+  tqr_correlation TEXT DEFAULT NULL,
+  tqr_batch TEXT DEFAULT NULL,
   PRIMARY KEY (tqr_id)
 );
 
 CREATE INDEX tqr_scan_stage_created ON tqa_request (tqr_scan, tqr_stage, tqr_created);
+
+CREATE UNIQUE INDEX tqr_correlation ON tqa_request (tqr_correlation);

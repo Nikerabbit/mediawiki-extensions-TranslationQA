@@ -1,0 +1,100 @@
+<?php
+
+namespace MediaWiki\Extension\TranslationQA\Scheduling;
+
+use Closure;
+use MediaWiki\Extension\TranslationQA\Domain\Stage;
+use MediaWiki\Extension\TranslationQA\Storage\BatchReceipt;
+use MediaWiki\Extension\TranslationQA\Storage\RequestStore;
+use stdClass;
+use Wikimedia\Rdbms\IDatabase;
+
+/** One single-writer tick. No database transaction spans a transport call. */
+final readonly class BatchDispatcher {
+	/**
+	 * @param IDatabase $db
+	 * @param BatchScheduler $scheduler
+	 * @param Closure $exchange Receives an operation and returns a decoded response or null
+	 * @param Closure $commit Commit the maintenance transaction round before handoff
+	 */
+	public function __construct(
+		private IDatabase $db,
+		private BatchScheduler $scheduler,
+		private Closure $exchange,
+		private Closure $commit,
+	) {
+	}
+
+	public function tick( int $scan, int $now, int $size ): string {
+		$store = new RequestStore( $this->db );
+		if ( !$store->isFixtureScan( $scan ) ) {
+			return 'disabled';
+		}
+		$receipt = new BatchReceipt( $this->db, $scan );
+		$operation = $receipt->resume();
+		if ( $operation['action'] === 'inspect' ) {
+			return 'inspect';
+		}
+		if ( $operation['action'] === 'idle' ) {
+			if ( !$store->ready( $scan, Stage::SCREENING, $now, 1 ) ) {
+				return 'idle';
+			}
+			$budget = $this->call( [ 'action' => 'budget' ] );
+			if ( ( $budget->state ?? null ) !== 'ready' ) {
+				return 'budget-blocked';
+			}
+			$requests = $this->scheduler->reserveScreening( $scan, $now, $size, 500 );
+			if ( !$requests ) {
+				return 'idle';
+			}
+			$answer = $this->call( [ 'action' => 'submit', 'requests' => $requests ] );
+			if ( ( $answer->state ?? null ) !== 'accepted' || !is_string( $answer->batch ?? null ) ) {
+				// The outstanding local IDs block another submission even if the acknowledgement was lost.
+				return 'inspect';
+			}
+			return $receipt->acknowledge( $answer->batch, array_column( $requests, 'id' ) ) ? 'accepted' : 'inspect';
+		}
+
+		if ( !is_string( $operation['batch'] ) ) {
+			return 'inspect';
+		}
+		$answer = $this->call( $operation );
+		if ( !$answer || ( $answer->batch ?? null ) !== $operation['batch'] ) {
+			return 'retry';
+		}
+		$state = $answer->state ?? null;
+		if ( $operation['action'] === 'cleanup' ) {
+			return $state === 'deleted' && $receipt->deleted( $operation['batch'] ) ? 'deleted' : 'retry';
+		}
+		if ( in_array( $state, [ 'waiting', 'retry' ], true ) ) {
+			return $state;
+		}
+		if ( !in_array( $state, [ 'completed', 'expired', 'cancelled', 'failed' ], true ) ||
+			!is_array( $answer->replies ?? null ) || count( $answer->replies ) !== count( $operation['ids'] )
+		) {
+			return 'inspect';
+		}
+		// The gateway normalizes provider order. Validate the entire membership before applying any item.
+		$encoded = [];
+		foreach ( $answer->replies as $i => $reply ) {
+			if ( !$reply instanceof stdClass || ( $reply->id ?? null ) !== $operation['ids'][$i] ||
+				!property_exists( $reply, 'response' ) || count( get_object_vars( $reply ) ) !== 2
+			) {
+				return 'inspect';
+			}
+			$encoded[] = json_encode( $reply, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR );
+		}
+		foreach ( $encoded as $json ) {
+			$status = $this->scheduler->importScreening( $scan, $now, $json );
+			if ( $status === 'retry' || $status === 'invalid-envelope' ) {
+				return 'retry';
+			}
+		}
+		return 'processed';
+	}
+
+	private function call( array $operation ): ?stdClass {
+		( $this->commit )();
+		return ( $this->exchange )( $operation );
+	}
+}

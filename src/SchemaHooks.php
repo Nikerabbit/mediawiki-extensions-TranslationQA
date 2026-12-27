@@ -34,5 +34,21 @@ class SchemaHooks implements LoadExtensionSchemaUpdatesHook {
 				__DIR__ . '/../sql/mysql/patch-tqa_item-widen-group.sql'
 			);
 		}
+
+		$updater->addExtensionField(
+			'tqa_request',
+			'tqr_correlation',
+			__DIR__ . "/../sql/$type/patch-tqa_request-add-correlation.sql"
+		);
+		$updater->addExtensionField(
+			'tqa_request',
+			'tqr_batch',
+			__DIR__ . "/../sql/$type/patch-tqa_request-add-batch.sql"
+		);
+		$updater->addExtensionIndex(
+			'tqa_request',
+			'tqr_correlation',
+			__DIR__ . "/../sql/$type/patch-tqa_request-add-correlation-index.sql"
+		);
 	}
 }

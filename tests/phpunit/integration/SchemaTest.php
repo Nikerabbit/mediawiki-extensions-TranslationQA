@@ -62,6 +62,28 @@ class SchemaTest extends MediaWikiIntegrationTestCase {
 		$this->assertDuplicateRejected( 'tqa_request_revision', $dependency );
 	}
 
+	public function testRequestCorrelationIsNullableAndUnique(): void {
+		$this->insertScan();
+		$correlation = '0123456789abcdef0123456789abcdef';
+		$this->insert( 'tqa_request', [
+			[ 'tqr_correlation' => null ] + $this->requestRow( 1, 'screening' ),
+			[ 'tqr_correlation' => null ] + $this->requestRow( 2, 'screening' ),
+			[ 'tqr_correlation' => $correlation ] + $this->requestRow( 3, 'screening' ),
+			[ 'tqr_correlation' => strrev( $correlation ) ] + $this->requestRow( 4, 'screening' ),
+		] );
+		$this->assertDuplicateRejected(
+			'tqa_request', [ 'tqr_correlation' => $correlation ] + $this->requestRow( 5, 'confirmation' )
+		);
+
+		$correlations = $this->getDb()->newSelectQueryBuilder()
+			->select( 'tqr_correlation' )
+			->from( 'tqa_request' )
+			->orderBy( 'tqr_id' )
+			->caller( __METHOD__ )
+			->fetchFieldValues();
+		$this->assertSame( [ null, null, $correlation, strrev( $correlation ) ], $correlations );
+	}
+
 	public function testDecisionHistoryAndSelectivePurge(): void {
 		$this->insertScan();
 		$this->insert( 'tqa_item', [

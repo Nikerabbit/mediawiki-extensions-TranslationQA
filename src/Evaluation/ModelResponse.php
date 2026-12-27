@@ -26,8 +26,14 @@ final readonly class ModelResponse {
 			return new self( ResponseStatus::MALFORMED );
 		}
 
-		if ( !$response instanceof stdClass || count( get_object_vars( $response ) ) !== 1
-			|| !is_array( $response->results ?? null ) || count( $response->results ) !== $request->itemCount()
+		return self::fromDecoded( $request->itemCount(), $response );
+	}
+
+	/** Validate against the stored membership without retaining the original chat body. */
+	public static function fromDecoded( int $count, mixed $response ): self {
+		if ( $count < 1 || $count > ModelRequest::MAX_ITEMS ||
+			!$response instanceof stdClass || count( get_object_vars( $response ) ) !== 1
+			|| !is_array( $response->results ?? null ) || count( $response->results ) !== $count
 		) {
 			return new self( ResponseStatus::MALFORMED );
 		}
@@ -35,7 +41,7 @@ final readonly class ModelResponse {
 		$findings = [];
 		foreach ( $response->results as $item ) {
 			if ( !$item instanceof stdClass || count( get_object_vars( $item ) ) !== 4
-				|| !is_int( $item->id ?? null ) || $item->id < 1 || $item->id > $request->itemCount()
+				|| !is_int( $item->id ?? null ) || $item->id < 1 || $item->id > $count
 				|| isset( $findings[$item->id] ) || !is_string( $item->reason ?? null )
 				|| !is_string( $item->verdict ?? null ) || !is_string( $item->severity ?? null )
 			) {

@@ -192,3 +192,20 @@ jobs:
           run_id=$(php maintenance/run.php TranslationQA:Worker | jq -e 'select(.status == "ok") | .runId')
           php maintenance/run.php TranslationQA:Report |
             jq -e --argjson id "$run_id" '.runId == $id and .stages.screening.requests == 0'
+
+      - name: Test offline batch protocol
+        run: python3 -B -m unittest discover -s extensions/TranslationQA/tests/fixtures/transport
+
+      - name: Screen synthetic inputs across independent processes
+        run: |
+          set -euo pipefail
+          export TQA_SYNTHETIC=1
+          transport=extensions/TranslationQA/tests/fixtures/transport
+          exchange() {
+            php maintenance/run.php "./$transport/Exchange.php" "$@"
+          }
+          reply=$(exchange --export | python3 -I "$transport/fake.py")
+          repeat=$(exchange --export)
+          test -z "$repeat"
+          exchange --import <<< "$reply" | jq -e '.status == "valid" and .decisions == 2'
+          exchange --import <<< "$reply" | jq -e '.status == "ignored" and .decisions == 2'
