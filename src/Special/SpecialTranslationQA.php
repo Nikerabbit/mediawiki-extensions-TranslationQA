@@ -350,89 +350,110 @@ final class SpecialTranslationQA extends SpecialPage {
 		$html .= Html::element( 'a', [
 			'href' => $this->getPageTitle()->getLocalURL( $this->filterQuery( $filters ) ),
 		], $this->msg( 'translationqa-back' )->text() );
-		$html .= Html::element( 'h2', [], $this->msg( 'translationqa-detail-heading' )->text() );
-		$metadata = $this->definition( 'translationqa-detail-page', $title->getPrefixedText() );
-		$metadata .= $this->definition( 'translationqa-detail-group', $item->candidate->groupId );
-		$metadata .= $this->definition( 'translationqa-detail-language', $item->candidate->language );
-		$metadata .= $this->definition(
-			'translationqa-detail-author', $detail->author ?? $this->msg( 'translationqa-author-unavailable' )->text()
-		);
-		$metadata .= $this->definition( 'translationqa-detail-time', $this->getLanguage()->userTimeAndDate(
+		$metadata = $this->metadataItem( 'translationqa-detail-page', $title->getPrefixedText() );
+		$metadata .= $this->metadataItem( 'translationqa-detail-language', $item->candidate->language );
+		$metadata .= $this->metadataItem( 'translationqa-detail-author',
+			$detail->author ?? $this->msg( 'translationqa-author-unavailable' )->text() );
+		$metadata .= $this->metadataItem( 'translationqa-detail-time', $this->getLanguage()->userTimeAndDate(
 			wfTimestamp( TS_MW, $item->candidate->edit->timestamp ), $this->getUser()
 		) );
-		$html .= Html::rawElement( 'dl', [], $metadata );
-		$links = [];
-		foreach ( [ 'edit' => [ 'action' => 'edit' ], 'history' => [ 'action' => 'history' ] ] as $name => $query ) {
-			$links[] = Html::element( 'a', [ 'href' => $title->getLocalURL( $query ) ],
-				$this->msg( 'translationqa-link-' . $name )->text() );
+		$metadata .= $this->metadataItem( 'translationqa-detail-group', $item->candidate->groupId );
+		$header =
+			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-metadata' ], $metadata ) .
+			Html::element( 'a', [ 'href' => $title->getLocalURL( [ 'action' => 'edit' ] ) ],
+				$this->msg( 'translationqa-link-edit' )->text() );
+		$html .= Html::rawElement( 'header', [ 'class' => 'mw-translationqa-detail-header' ], $header );
+		$fields = $detail->context->input->fields();
+		$html .= $this->stageSection( 'screening', $detail->screening, $detail->confirmation === null );
+		$confirmation = $detail->confirmation;
+		if ( $confirmation ) {
+			$html .= $this->stageSection(
+				'confirmation', $confirmation,
+				false, $detail->screening->verdict !== $confirmation->verdict
+			);
+		}
+		$html .= Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-comparison' ],
+			$this->textSection( 'translationqa-translation', $fields['translation'], $fields['language'], 'h2' ) .
+			$this->textSection( 'translationqa-source', $fields['source'], $fields['sourceLanguage'], 'h2' )
+		);
+		if ( isset( $fields['documentation'] ) ) {
+			$html .= $this->documentationSection( $fields['documentation'] );
 		}
 		if ( $detail->parentId !== null ) {
-			$links[] = Html::element( 'a', [
+			$html .= Html::element( 'a', [
 				'href' => $title->getLocalURL( [
 					'oldid' => $detail->parentId, 'diff' => $item->candidate->edit->revisionId,
 				] ),
 			], $this->msg( 'translationqa-link-diff' )->text() );
 		}
-		$html .= Html::rawElement( 'p', [], implode( ' | ', $links ) );
-		$fields = $detail->context->input->fields();
-		$html .= Html::rawElement( 'div', [ 'class' => 'mw-translationqa-context' ],
-			$this->textSection( 'translationqa-source', $fields['source'], $fields['sourceLanguage'] ) .
-			$this->textSection( 'translationqa-translation', $fields['translation'], $fields['language'] )
+		$html .= Html::rawElement( 'section', [ 'class' => 'mw-translationqa-detail-history' ],
+			Html::element( 'h2', [], $this->msg( 'translationqa-recent-history' )->text() ) .
+			Html::element( 'a', [ 'href' => $title->getLocalURL( [ 'action' => 'history' ] ) ],
+				$this->msg( 'translationqa-link-history' )->text() )
 		);
-		if ( isset( $fields['documentation'] ) ) {
-			$html .= $this->textSection( 'translationqa-documentation', $fields['documentation'] );
-		}
-		$confirmation = $detail->confirmation;
-		if ( $confirmation && $detail->screening->verdict !== $confirmation->verdict ) {
-			$html .= Html::element( 'p', [], $this->msg( 'translationqa-disagreement' )->text() );
-		}
-		$html .= $this->stageSection( 'screening', $detail->screening );
-		if ( $confirmation ) {
-			$html .= $this->stageSection( 'confirmation', $confirmation );
-		} else {
-			$html .= Html::element( 'h2', [], $this->msg( 'translationqa-stage-confirmation' )->text() );
-			$html .= Html::element( 'p', [], $this->msg( 'translationqa-not-confirmed' )->text() );
-		}
-		return $html;
+		return Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail' ], $html );
 	}
 
-	private function definition( string $label, string $value ): string {
-		return Html::element( 'dt', [], $this->msg( $label )->text() ) .
-			Html::rawElement( 'dd', [], Html::element( 'bdi', [ 'dir' => 'auto' ], $value ) );
+	private function metadataItem( string $label, string $value ): string {
+		return Html::rawElement( 'span', [ 'class' => 'mw-translationqa-detail-metadata-item' ],
+			Html::element( 'b', [], $this->msg( $label )->text() . ':' ) . ' ' .
+			Html::element( 'bdi', [ 'dir' => 'auto' ], $value )
+		);
 	}
 
 	private function textSection(
-		string $label, string $text, ?string $language = null, string $heading = 'h2'
+		string $label, string $text, ?string $language = null, ?string $heading = 'h2'
 	): string {
 		$attributes = [ 'dir' => 'auto' ];
 		if ( $language !== null ) {
 			$attributes['lang'] = $language;
 		}
-		return Html::rawElement( 'section', [],
-			Html::element( $heading, [], $this->msg( $label )->text() ) .
-			Html::rawElement( 'pre', [ 'class' => 'mw-translationqa-text' ],
+		return Html::rawElement( 'section', [ 'class' => 'mw-translationqa-detail-text-section' ],
+			( $heading === null ? '' : Html::element( $heading, [], $this->msg( $label )->text() ) ) .
+			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-text' ],
 				Html::element( 'bdi', $attributes, $text ) )
 		);
 	}
 
-	private function stageSection( string $name, ReviewStage $stage ): string {
-		$metadata = $this->definition( 'translationqa-model', $stage->model );
-		$metadata .= $this->definition(
-			'translationqa-verdict', $this->msg( 'translationqa-verdict-' . $stage->verdict->value )->text()
+	private function documentationSection( string $documentation ): string {
+		$content = $this->textSection( 'translationqa-documentation', $documentation, heading: 'h2' );
+		if ( mb_strlen( $documentation ) <= 320 ) {
+			return $content;
+		}
+		return Html::rawElement( 'details', [ 'class' => 'mw-translationqa-detail-documentation' ],
+			Html::element( 'summary', [], $this->msg( 'translationqa-documentation' )->text() ) .
+			$this->textSection( 'translationqa-documentation', $documentation, heading: null )
 		);
-		$metadata .= $this->definition(
+	}
+
+	private function stageSection(
+		string $name, ReviewStage $stage, bool $unverified = false, bool $disagreement = false
+	): string {
+		$summary = $this->metadataItem(
+			'translationqa-verdict', $this->msg( 'translationqa-verdict-' . $stage->verdict->value )->text()
+		) . $this->metadataItem(
 			'translationqa-severity', $this->msg( 'translationqa-severity-' . $stage->severity->value )->text()
 		);
-		return Html::rawElement( 'section', [],
-			Html::element( 'h2', [], $this->msg( 'translationqa-stage-' . $name )->text() ) .
-			Html::rawElement( 'dl', [], $metadata ) .
-			$this->textSection(
-				'translationqa-explanation',
-				$stage->reason !== null && $stage->reason !== ''
-					? $stage->reason : $this->msg( 'translationqa-explanation-unavailable' )->text(),
-				heading: 'h3'
-			)
-		);
+		if ( $unverified ) {
+			$summary .= Html::element( 'strong', [ 'class' => 'mw-translationqa-detail-unverified' ],
+				$this->msg( 'translationqa-unverified' )->text() );
+		}
+		if ( $disagreement ) {
+			$summary .= Html::element( 'strong', [], $this->msg( 'translationqa-disagreement' )->text() );
+		}
+		$reason = $stage->reason !== null && $stage->reason !== ''
+			? $stage->reason : $this->msg( 'translationqa-explanation-unavailable' )->text();
+		$stageHeading = $name === 'confirmation'
+			? Html::element( 'h3', [], $this->msg( 'translationqa-stage-confirmation' )->text() ) : '';
+		$content = $stageHeading .
+			Html::element( 'h2', [], $this->msg( 'translationqa-ai-reason' )->text() ) .
+			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-decision-summary' ], $summary ) .
+			Html::element( 'p', [ 'lang' => 'en', 'dir' => 'ltr' ], $reason ) .
+			Html::rawElement( 'p', [ 'class' => 'mw-translationqa-detail-provenance' ],
+				$this->metadataItem( 'translationqa-model', $stage->model ) );
+		return Html::rawElement( 'section', [
+			'class' => 'mw-translationqa-detail-decision mw-translationqa-detail-' . $name,
+		], $content );
 	}
 
 	private function newestLink( array $query ): string {

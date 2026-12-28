@@ -656,7 +656,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertStringNotContainsString( '<table', $html );
 	}
 
-	public function testDetailShowsScreeningAndConfirmationAndPreservesNavigation(): void {
+	public function testDetailPrioritizesReasonAndPreservesNavigation(): void {
 		$this->enableReviewer();
 		$this->seed( [ 'fi' ], options: [ 'parent' => true ] );
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ], reason: 'Screening reason' );
@@ -680,7 +680,8 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$html = $page->getOutput()->getHTML();
 		foreach ( [
 			'Message/fi', 'Original', 'Synthetic fi', 'Synthetic documentation', 'Screening reason',
-			'Confirmation has not run', 'fixture', 'Syntax', 'High', 'Back to results',
+			'Unverified: confirmation has not run', 'fixture', 'Syntax', 'High', 'AI reason',
+			'Recent history', 'Back to results',
 			'state=needs-confirmation', 'language=fi', 'group=test', 'before=' . ( $id + 1 ),
 			'translator=', $author,
 			'action=edit', 'action=history', 'oldid=' . $this->edits['fi']->getParentId(),
@@ -689,6 +690,16 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		] as $expected ) {
 			$this->assertStringContainsString( $expected, $html );
 		}
+		$this->assertStringContainsString( '<h2>AI reason</h2>', $html );
+		$this->assertStringNotContainsString( '<h2>Confirmation</h2>', $html );
+		$this->assertStringContainsString( 'lang="fi"', $html );
+		$this->assertStringContainsString( 'dir="auto"', $html );
+		$this->assertLessThan( strpos( $html, 'Synthetic fi' ), strpos( $html, 'Screening reason' ) );
+		$this->assertLessThan( strpos( $html, 'Original' ), strpos( $html, 'Synthetic fi' ) );
+		$this->assertLessThan(
+			strpos( $html, 'Compare with previous revision' ), strpos( $html, 'Synthetic documentation' )
+		);
+		$this->assertLessThan( strpos( $html, 'Recent history' ), strpos( $html, 'Compare with previous revision' ) );
 		$this->assertSame( 1, preg_match( '/href="([^"]*)"[^>]*>Back to results<\/a>/', $html, $match ) );
 		$this->assertStringNotContainsString( 'item=', $match[1] );
 
@@ -706,7 +717,8 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		] as $expected ) {
 			$this->assertStringContainsString( $expected, $html );
 		}
-		$this->assertStringNotContainsString( 'Confirmation has not run', $html );
+		$this->assertStringNotContainsString( 'Unverified: confirmation has not run', $html );
+		$this->assertStringContainsString( '<h3>Confirmation</h3>', $html );
 	}
 
 	public function testDetailEscapesInputAndHandlesMissingDocumentationAndReason(): void {
@@ -727,7 +739,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$text = html_entity_decode( strip_tags( $html ) );
 		foreach ( [
 			"Source <script>\n  second line", 'Translation <img src=x>',
-			'unsafe<script>', '<model>', 'Explanation unavailable', 'Confirmation has not run',
+			'unsafe<script>', '<model>', 'Explanation unavailable', 'Unverified: confirmation has not run',
 		] as $expected ) {
 			$this->assertStringContainsString( $expected, $text );
 		}
