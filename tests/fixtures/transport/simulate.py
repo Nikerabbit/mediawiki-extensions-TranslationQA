@@ -1,5 +1,6 @@
 """Serve a single offline scenario for independent MediaWiki dispatcher processes."""
 import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -50,7 +51,7 @@ class Simulation:
 
 def main(path):
     simulation = Simulation()
-    gateway.configuration = lambda: ("synthetic/model", 2, None)
+    os.environ["TQA_MODEL"] = "synthetic/model"
     gateway.proxy_call = simulation.proxy
     with socket.socket(socket.AF_UNIX) as server:
         server.settimeout(45)
