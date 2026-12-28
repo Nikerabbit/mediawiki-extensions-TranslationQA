@@ -770,6 +770,43 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		}
 	}
 
+	public function testSpecialPageHumanAssessmentFilterAndProgress(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi', 'sv' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
+		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
+		$fi = array_key_first( $this->contexts['fi'] );
+		$this->assertTrue( $this->queue()->assess(
+			$this->viewer(), $fi, HumanReviewVerdict::CORRECT
+		) );
+
+		$page = $this->specialPage();
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'Message/sv', $html );
+		$this->assertStringNotContainsString( 'Message/fi', $html );
+		$this->assertStringContainsString( '1 assessed', $html );
+		$this->assertStringContainsString( '1 unassessed in this filtered list', $html );
+		$this->assertStringContainsString( 'value="unreviewed" selected', $html );
+		$this->assertStringContainsString( 'assessment=unreviewed', $html );
+
+		$page = $this->specialPage( [ 'assessment' => 'reviewed' ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'Message/fi', $html );
+		$this->assertStringNotContainsString( 'Message/sv', $html );
+		$this->assertStringContainsString( 'value="reviewed" selected', $html );
+		$this->assertStringContainsString( 'assessment=reviewed', $html );
+
+		foreach ( [ 'unknown', [ 'reviewed' ] ] as $assessment ) {
+			$page = $this->specialPage( [ 'assessment' => $assessment ] );
+			$page->execute( null );
+			$html = $page->getOutput()->getHTML();
+			$this->assertStringContainsString( 'filters or page link are invalid', $html );
+			$this->assertStringNotContainsString( 'Message/fi', $html );
+		}
+	}
+
 	public function testSpecialPageEscapesStoredGroup(): void {
 		$this->enableReviewer();
 		$this->seed( [ 'fi' ], 'fixture', 'unsafe<script>' );

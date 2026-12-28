@@ -492,12 +492,24 @@ final readonly class ReviewQueue {
 	/**
 	 * Return bounded operational totals for the configured scan, without reading
 	 * decisions, request bodies or per-item freshness state.
-	 * @return array{mode:string,status:'no-run'|'ready',counts?:array<string,array{count:int,capped:bool}>}|null
+	 * @return array{
+	 * 	mode:string,
+	 * 	status:'no-run'|'ready',
+	 * 	counts?:array<string,array{count:int,capped:bool}>,
+	 * 	progress?:array<string,array{count:int,capped:bool}>
+	 * }|null
 	 */
-	public function summary( Authority $viewer ): ?array {
+	public function summary(
+		Authority $viewer,
+		?DecisionDisposition $state = null,
+		?string $language = null,
+		?string $group = null,
+		?string $translator = null
+	): ?array {
 		if ( !$this->canReview( $viewer ) ) {
 			return null;
 		}
+		$this->validateFilters( $state ?? self::STATES[0], $language, $group, $translator );
 		$db = $this->connections->getReplicaDatabase();
 		$scanMode = $this->live ? 'live' : 'fixture';
 		$scan = $db->newSelectQueryBuilder()->select( 'tqs_id' )->from( 'tqa_scan' )
@@ -525,14 +537,26 @@ final readonly class ReviewQueue {
 				$db, $scanId, [ DecisionDisposition::CANDIDATE->value ]
 			),
 		];
-		return [ 'mode' => $this->mode, 'status' => 'ready', 'counts' => $counts ];
+		$result = [ 'mode' => $this->mode, 'status' => 'ready', 'counts' => $counts ];
+		if ( $state !== null ) {
+			$filters = [ 'assessed' => HumanReviewFilter::REVIEWED, 'unassessed' => HumanReviewFilter::UNREVIEWED ];
+			foreach ( $filters as $key => $filter ) {
+				$query = $this->filteredItemQuery( $db, $state, $language, $group, $translator, $filter );
+				$result['progress'][$key] = $this->countSample( $db, $query );
+			}
+		}
+		return $result;
 	}
 
 	/** Count only a bounded set of indexed item IDs so a large queue stays cheap. */
 	private function boundedCount( IReadableDatabase $db, int $scan, array $states ): array {
 		$ids = $db->newSelectQueryBuilder()->select( 'tqi_id' )->from( 'tqa_item' )
-			->where( [ 'tqi_scan' => $scan, 'tqi_state' => $states ] )
-			->limit( self::SUMMARY_COUNT_LIMIT + 1 );
+			->where( [ 'tqi_scan' => $scan, 'tqi_state' => $states ] );
+		return $this->countSample( $db, $ids );
+	}
+
+	private function countSample( IReadableDatabase $db, SelectQueryBuilder $ids ): array {
+		$ids->limit( self::SUMMARY_COUNT_LIMIT + 1 );
 		$total = (int)$db->newSelectQueryBuilder()->select( 'COUNT(*)' )->from( $ids, 'sample' )
 			->caller( __METHOD__ )->fetchField();
 		$capped = $total > self::SUMMARY_COUNT_LIMIT;

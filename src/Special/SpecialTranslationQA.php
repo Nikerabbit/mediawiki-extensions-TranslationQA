@@ -6,6 +6,7 @@ use InvalidArgumentException;
 use MediaWiki\Extension\TranslationQA\Domain\Candidate;
 use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
 use MediaWiki\Extension\TranslationQA\Review\BackTranslationService;
+use MediaWiki\Extension\TranslationQA\Review\HumanReviewFilter;
 use MediaWiki\Extension\TranslationQA\Review\ReviewDetail;
 use MediaWiki\Extension\TranslationQA\Review\ReviewItem;
 use MediaWiki\Extension\TranslationQA\Review\ReviewQueue;
@@ -68,7 +69,7 @@ final class SpecialTranslationQA extends SpecialPage {
 			} else {
 				$result = $this->queue->page(
 					$this->getAuthority(), $filters['state'], $filters['language'],
-					$filters['group'], $filters['before'], $filters['translator']
+					$filters['group'], $filters['before'], $filters['translator'], $filters['assessment']
 				);
 				$html = $result === null
 					? Html::element( 'p', [], $this->msg( 'translationqa-unavailable' )->text() )
@@ -82,24 +83,32 @@ final class SpecialTranslationQA extends SpecialPage {
 	}
 
 	/**
-	 * @return array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int}|null
+	 * @return array{
+	 * 	state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int,
+	 * 	assessment:HumanReviewFilter
+	 * }|null
 	 */
 	private function readFilters(): ?array {
-		$params = $this->getRequest()->getValues( 'state', 'language', 'group', 'translator', 'before' );
+		$params = $this->getRequest()->getValues(
+			'state', 'language', 'group', 'translator', 'before', 'assessment'
+		);
 		$default = $this->queue->live ? DecisionDisposition::NEEDS_CONFIRMATION : DecisionDisposition::CANDIDATE;
 		$stateValue = $params['state'] ?? $default->value;
 		$language = $params['language'] ?? '';
 		$group = $params['group'] ?? '';
 		$translator = $params['translator'] ?? '';
 		$before = $params['before'] ?? null;
+		$assessmentValue = $params['assessment'] ?? HumanReviewFilter::UNREVIEWED->value;
 		if ( !is_string( $stateValue ) || !is_string( $language ) || !is_string( $group ) ||
 			!is_string( $translator ) ||
-			( $before !== null && !is_string( $before ) )
+			( $before !== null && !is_string( $before ) ) || !is_string( $assessmentValue )
 		) {
 			return null;
 		}
 		$state = DecisionDisposition::tryFrom( $stateValue );
+		$assessment = HumanReviewFilter::tryFrom( $assessmentValue );
 		if ( !$state || !in_array( $state, ReviewQueue::STATES, true ) ||
+			$assessment === null ||
 			!$this->validFilter( $language, Candidate::LANGUAGE_BYTES ) ||
 			!$this->validFilter( $group, Candidate::GROUP_BYTES ) ||
 			!$this->validFilter( $translator, 255 )
@@ -124,6 +133,7 @@ final class SpecialTranslationQA extends SpecialPage {
 			'group' => $group === '' ? null : $group,
 			'translator' => $translator,
 			'before' => $cursor,
+			'assessment' => $assessment,
 		];
 	}
 
@@ -146,12 +156,12 @@ final class SpecialTranslationQA extends SpecialPage {
 	}
 
 	/**
-	 * @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters
+	 * @param array $filters Validated values from readFilters()
 	 * @param array{items:list<ReviewItem>,next:?int} $result
 	 */
 	private function renderQueue( array $filters, array $result ): string {
 		$html = $this->notice();
-		$html .= $this->renderSummary();
+		$html .= $this->renderSummary( $filters );
 		$html .= $this->filterForm( $filters );
 		if ( $result['items'] ) {
 			$html .= Html::rawElement(
@@ -177,9 +187,12 @@ final class SpecialTranslationQA extends SpecialPage {
 		return $html;
 	}
 
-	private function renderSummary(): string {
+	private function renderSummary( array $filters ): string {
 		try {
-			$summary = $this->queue->summary( $this->getAuthority() );
+			$summary = $this->queue->summary(
+				$this->getAuthority(), $filters['state'], $filters['language'],
+				$filters['group'], $filters['translator']
+			);
 		} catch ( Throwable ) {
 			return '';
 		}
@@ -230,13 +243,29 @@ final class SpecialTranslationQA extends SpecialPage {
 		$html .= Html::element( 'p', [
 			'class' => 'mw-translationqa-summary-note',
 		], $this->msg( 'translationqa-summary-independent' )->text() );
+		if ( isset( $summary['progress'] ) ) {
+			$progress = [];
+			foreach ( [ 'assessed', 'unassessed' ] as $name ) {
+				$count = $summary['progress'][$name];
+				$value = $this->getLanguage()->formatNum( $count['count'] );
+				if ( $count['capped'] ) {
+					$value = $this->msg( 'translationqa-summary-at-least' )->params( $value )->text();
+				}
+				$progress[] = $this->msg( 'translationqa-progress-' . $name )->params( $value )->text();
+			}
+			$html .= Html::element(
+				'p', [ 'class' => 'mw-translationqa-summary-progress' ], implode( ' · ', $progress )
+			);
+		}
 		return Html::rawElement( 'section', [
 			'class' => 'mw-translationqa-summary',
 			'aria-label' => $this->msg( 'translationqa-summary-heading' )->text(),
 		], $html );
 	}
 
-	/** @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters */
+	/**
+	 * @param array $filters Validated values from readFilters()
+	 */
 	private function filterForm( array $filters ): string {
 		$this->getOutput()->addModules( 'ext.translationQA.filters' );
 		$options = '';
@@ -253,6 +282,21 @@ final class SpecialTranslationQA extends SpecialPage {
 		$content .= Html::rawElement( 'label', [],
 			Html::element( 'span', [], $this->msg( 'translationqa-state' )->text() ) .
 			Html::rawElement( 'select', [ 'name' => 'state' ], $options )
+		);
+		$assessmentOptions = '';
+		foreach ( HumanReviewFilter::cases() as $assessment ) {
+			$attributes = [ 'value' => $assessment->value ];
+			if ( $assessment === $filters['assessment'] ) {
+				$attributes['selected'] = 'selected';
+			}
+			$key = $assessment->verdict() === null
+				? 'translationqa-assessment-' . $assessment->value
+				: 'translationqa-human-' . $assessment->value;
+			$assessmentOptions .= Html::element( 'option', $attributes, $this->msg( $key )->text() );
+		}
+		$content .= Html::rawElement( 'label', [],
+			Html::element( 'span', [], $this->msg( 'translationqa-assessment' )->text() ) .
+			Html::rawElement( 'select', [ 'name' => 'assessment' ], $assessmentOptions )
 		);
 		$limits = [ 'language' => Candidate::LANGUAGE_BYTES, 'group' => Candidate::GROUP_BYTES, 'translator' => 255 ];
 		foreach ( $limits as $name => $limit ) {
@@ -282,7 +326,7 @@ final class SpecialTranslationQA extends SpecialPage {
 	}
 
 	/**
-	 * @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters
+	 * @param array $filters Validated values from readFilters()
 	 * @param list<ReviewItem> $items
 	 */
 	private function table( array $filters, array $items ): string {
@@ -332,13 +376,16 @@ final class SpecialTranslationQA extends SpecialPage {
 		);
 	}
 
-	/** @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters */
+	/**
+	 * @param array $filters Validated values from readFilters()
+	 */
 	private function filterQuery( array $filters ): array {
 		$query = [
 			'state' => $filters['state']->value,
 			'language' => $filters['language'] ?? '',
 			'group' => $filters['group'] ?? '',
 			'translator' => $filters['translator'] ?? '',
+			'assessment' => $filters['assessment']->value,
 		];
 		if ( $filters['before'] !== null ) {
 			$query['before'] = $filters['before'];
@@ -346,7 +393,9 @@ final class SpecialTranslationQA extends SpecialPage {
 		return $query;
 	}
 
-	/** @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters */
+	/**
+	 * @param array $filters Validated values from readFilters()
+	 */
 	private function renderDetail( array $filters, ReviewDetail $detail ): string {
 		$item = $detail->item;
 		$title = Title::newFromPageIdentity( $item->page );
@@ -487,7 +536,7 @@ final class SpecialTranslationQA extends SpecialPage {
 	}
 
 	/**
-	 * @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters
+	 * @param array $filters Validated values from readFilters()
 	 */
 	private function navigation( array $filters, ReviewDetail $detail ): string {
 		$back = Html::element( 'a', [
@@ -495,7 +544,7 @@ final class SpecialTranslationQA extends SpecialPage {
 		], $this->msg( 'translationqa-back' )->text() );
 		$navigation = $this->queue->navigation(
 			$this->getAuthority(), $detail->item->id, $filters['state'],
-			$filters['language'], $filters['group'], $filters['translator']
+			$filters['language'], $filters['group'], $filters['translator'], $filters['assessment']
 		);
 		if ( $navigation === null ) {
 			return $back;
