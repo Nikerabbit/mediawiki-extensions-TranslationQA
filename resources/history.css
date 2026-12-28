@@ -2,9 +2,10 @@
 	margin-block: 0.35em 0.75em;
 }
 
-.mw-translationqa-history-list {
-	margin-block: 0;
-	padding-inline-start: 1.5em;
+.mw-translationqa-history .mw-translationqa-history-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
 }
 
 .mw-translationqa-history-item {

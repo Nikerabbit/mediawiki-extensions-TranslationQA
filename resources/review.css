@@ -84,6 +84,8 @@
 }
 
 .mw-translationqa-detail-header {
+	color: var(--color-subtle, #54595d);
+	font-size: 0.9em;
 	display: flex;
 	flex-wrap: wrap;
 	align-items: baseline;
@@ -116,7 +118,7 @@
 }
 
 .mw-translationqa-detail-text-section h2,
-.mw-translationqa-detail-decision h2,
+.mw-translationqa-detail > h2,
 .mw-translationqa-detail-history h2 {
 	font-size: 1.1em;
 	margin-block: 0.75em 0.35em;
@@ -127,28 +129,30 @@
 }
 
 .mw-translationqa-detail-decision {
+	border-inline-start: 3px solid var(--border-color-progressive, #36c);
+	padding-inline-start: 1em;
 	margin-block: 1em;
+	overflow-wrap: anywhere;
+}
+
+.mw-translationqa-detail-decision h2 {
+	border: 0;
+	color: var(--color-subtle, #54595d);
+	font: inherit;
+	margin: 0;
+	padding: 0;
+}
+
+.mw-translationqa-detail-decision p {
+	font-size: 1.2em;
+	font-weight: 600;
+	line-height: 1.4;
+	margin-block: 0.2em;
 }
 
 .mw-translationqa-detail-decision-summary {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 0.2em 1em;
-	margin-block: 0.35em;
-}
-
-.mw-translationqa-detail-unverified {
-	color: var(--color-warning, #ac6600);
-}
-
-.mw-translationqa-detail-provenance {
 	color: var(--color-subtle, #54595d);
 	font-size: 0.9em;
-	margin-block: 0.35em 0;
-}
-
-.mw-translationqa-detail-provenance .mw-translationqa-detail-metadata-item {
-	display: inline;
 }
 
 .mw-translationqa-detail-documentation {
@@ -165,7 +169,7 @@
 	flex-wrap: wrap;
 	align-items: baseline;
 	gap: 0.5em 1em;
-	margin-block: 1em;
+	margin-block: 1em 0;
 }
 
 .mw-translationqa-detail-history h2 {

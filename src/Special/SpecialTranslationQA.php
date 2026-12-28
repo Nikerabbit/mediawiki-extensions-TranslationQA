@@ -346,7 +346,7 @@ final class SpecialTranslationQA extends SpecialPage {
 	private function renderDetail( array $filters, ReviewDetail $detail ): string {
 		$item = $detail->item;
 		$title = Title::newFromPageIdentity( $item->page );
-		$html = $this->notice();
+		$html = $this->queue->live ? '' : $this->notice();
 		$html .= $this->navigation( $filters, $detail );
 		$metadata = $this->metadataItem( 'translationqa-detail-page', $title->getPrefixedText() );
 		$metadata .= $this->metadataItem( 'translationqa-detail-language', $item->candidate->language );
@@ -379,12 +379,13 @@ final class SpecialTranslationQA extends SpecialPage {
 		}
 		$this->getOutput()->addModules( 'ext.translationQA.history' );
 		if ( $detail->parentId !== null ) {
-			$html .= Html::element( 'a', [
+			$link = Html::element( 'a', [
 				'href' => $title->getLocalURL( [
 					'oldid' => $detail->parentId, 'diff' => $item->candidate->edit->revisionId,
 				] ),
 			], $this->msg( 'translationqa-link-diff' )->text() );
-			$html .= Html::element( 'div', [ 'class' => 'mw-translationqa-diff' ] );
+			$html .= Html::element( 'h2', [], $this->msg( 'translationqa-history-diff-label' )->text() );
+			$html .= Html::rawElement( 'div', [ 'class' => 'mw-translationqa-diff' ], $link );
 		}
 		$html .= Html::rawElement( 'section', [ 'class' => 'mw-translationqa-detail-history' ],
 			Html::element( 'h2', [], $this->msg( 'translationqa-recent-history' )->text() ) .
@@ -402,7 +403,7 @@ final class SpecialTranslationQA extends SpecialPage {
 
 	private function metadataItem( string $label, string $value ): string {
 		return Html::rawElement( 'span', [ 'class' => 'mw-translationqa-detail-metadata-item' ],
-			Html::element( 'b', [], $this->msg( $label )->text() . ':' ) . ' ' .
+			Html::element( 'span', [], $this->msg( $label )->text() . ':' ) . ' ' .
 			Html::element( 'bdi', [ 'dir' => 'auto' ], $value )
 		);
 	}
@@ -435,28 +436,27 @@ final class SpecialTranslationQA extends SpecialPage {
 	private function stageSection(
 		string $name, ReviewStage $stage, bool $unverified = false, bool $disagreement = false
 	): string {
-		$summary = $this->metadataItem(
-			'translationqa-verdict', $this->msg( 'translationqa-verdict-' . $stage->verdict->value )->text()
-		) . $this->metadataItem(
-			'translationqa-severity', $this->msg( 'translationqa-severity-' . $stage->severity->value )->text()
-		);
+		$summary = [
+			$this->msg( 'translationqa-verdict-' . $stage->verdict->value )->escaped(),
+			$this->metadataItem(
+				'translationqa-severity', $this->msg( 'translationqa-severity-' . $stage->severity->value )->text()
+			),
+			Html::element( 'bdi', [], $stage->model ),
+		];
 		if ( $unverified ) {
-			$summary .= Html::element( 'strong', [ 'class' => 'mw-translationqa-detail-unverified' ],
-				$this->msg( 'translationqa-unverified' )->text() );
+			$summary[] = $this->msg( 'translationqa-unverified' )->escaped();
 		}
 		if ( $disagreement ) {
-			$summary .= Html::element( 'strong', [], $this->msg( 'translationqa-disagreement' )->text() );
+			$summary[] = $this->msg( 'translationqa-disagreement' )->escaped();
 		}
 		$reason = $stage->reason !== null && $stage->reason !== ''
-			? $stage->reason : $this->msg( 'translationqa-explanation-unavailable' )->text();
-		$stageHeading = $name === 'confirmation'
-			? Html::element( 'h3', [], $this->msg( 'translationqa-stage-confirmation' )->text() ) : '';
-		$content = $stageHeading .
-			Html::element( 'h2', [], $this->msg( 'translationqa-ai-reason' )->text() ) .
-			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-decision-summary' ], $summary ) .
-			Html::element( 'p', [ 'lang' => 'en', 'dir' => 'ltr' ], $reason ) .
-			Html::rawElement( 'p', [ 'class' => 'mw-translationqa-detail-provenance' ],
-				$this->metadataItem( 'translationqa-model', $stage->model ) );
+			? Html::element( 'p', [ 'lang' => 'en', 'dir' => 'ltr' ], $stage->reason )
+			: Html::element( 'p', [], $this->msg( 'translationqa-explanation-unavailable' )->text() );
+		$heading = $name === 'confirmation' ? 'translationqa-stage-confirmation' : 'translationqa-ai-reason';
+		$content = Html::element( 'h2', [], $this->msg( $heading )->text() ) .
+			$reason .
+			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-decision-summary' ],
+				implode( ' · ', $summary ) );
 		return Html::rawElement( 'section', [
 			'class' => 'mw-translationqa-detail-decision mw-translationqa-detail-' . $name,
 		], $content );

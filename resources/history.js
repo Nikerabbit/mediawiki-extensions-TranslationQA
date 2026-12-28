@@ -22,11 +22,11 @@ function formatTimestamp( timestamp ) {
 }
 
 function appendHistory( container, title, revisions ) {
-	const list = document.createElement( 'ol' );
+	const list = document.createElement( 'ul' );
 	list.className = 'mw-translationqa-history-list';
 	for ( const revision of revisions ) {
 		const id = revisionId( String( revision.revid || '' ) );
-		if ( id === null || revision.texthidden ) {
+		if ( id === null || revision.texthidden || !revision.timestamp ) {
 			continue;
 		}
 		const item = document.createElement( 'li' );
@@ -34,16 +34,12 @@ function appendHistory( container, title, revisions ) {
 
 		const link = document.createElement( 'a' );
 		link.href = mw.util.getUrl( title, { oldid: id } );
-		link.textContent = mw.msg( 'translationqa-history-revision', id );
-		item.appendChild( link );
-
 		const time = document.createElement( 'time' );
-		if ( typeof revision.timestamp === 'string' ) {
-			time.dateTime = revision.timestamp;
-			time.textContent = formatTimestamp( revision.timestamp );
-			item.appendChild( document.createTextNode( ' · ' ) );
-			item.appendChild( time );
-		}
+		time.dateTime = revision.timestamp;
+		time.textContent = formatTimestamp( revision.timestamp );
+		link.appendChild( time );
+		item.appendChild( link );
+		item.appendChild( document.createTextNode( ' · ' ) );
 
 		const author = !revision.userhidden && revision.user;
 		const authorNode = document.createElement( 'span' );
@@ -124,16 +120,17 @@ function loadDiff( container, historyContainer ) {
 		// The compare API body is MediaWiki-generated diff markup.
 		body.innerHTML = '<colgroup><col class="diff-marker"><col class="diff-content">' +
 			'<col class="diff-marker"><col class="diff-content"></colgroup><tbody>' + compare.body + '</tbody>';
-		container.appendChild( body );
+		container.replaceChildren( body );
 	} );
 }
 
 $( () => {
-	document.querySelectorAll( '.mw-translationqa-history' ).forEach( ( historyContainer ) => {
-		loadHistory( historyContainer );
-		const diffContainer = document.querySelector( '.mw-translationqa-diff' );
-		if ( diffContainer ) {
-			loadDiff( diffContainer, historyContainer );
+	const history = document.querySelector( '.mw-translationqa-history' );
+	if ( history ) {
+		loadHistory( history );
+		const diff = document.querySelector( '.mw-translationqa-diff' );
+		if ( diff ) {
+			loadDiff( diff, history );
 		}
-	} );
+	}
 } );

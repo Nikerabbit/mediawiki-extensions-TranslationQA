@@ -53,7 +53,6 @@
 			"scripts": "resources/history.js",
 			"styles": "resources/history.css",
 			"messages": [
-				"translationqa-history-revision",
 				"translationqa-history-author-unavailable",
 				"translationqa-history-diff-label"
 			],
