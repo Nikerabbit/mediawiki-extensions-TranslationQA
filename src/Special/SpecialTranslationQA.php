@@ -5,6 +5,7 @@ namespace MediaWiki\Extension\TranslationQA\Special;
 use InvalidArgumentException;
 use MediaWiki\Extension\TranslationQA\Domain\Candidate;
 use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
+use MediaWiki\Extension\TranslationQA\Review\BackTranslationService;
 use MediaWiki\Extension\TranslationQA\Review\ReviewDetail;
 use MediaWiki\Extension\TranslationQA\Review\ReviewItem;
 use MediaWiki\Extension\TranslationQA\Review\ReviewQueue;
@@ -15,7 +16,10 @@ use MediaWiki\Title\Title;
 use Throwable;
 
 final class SpecialTranslationQA extends SpecialPage {
-	public function __construct( private readonly ReviewQueue $queue ) {
+	public function __construct(
+		private readonly ReviewQueue $queue,
+		private readonly BackTranslationService $backTranslation
+	) {
 		parent::__construct( 'TranslationQA' );
 	}
 
@@ -370,14 +374,24 @@ final class SpecialTranslationQA extends SpecialPage {
 				false, $detail->screening->verdict !== $confirmation->verdict
 			);
 		}
+		$translation = $this->textSection( 'translationqa-translation', $fields['translation'], $fields['language'] );
+		if ( strcasecmp( $fields['language'], 'en' ) !== 0 && trim( $fields['translation'] ) !== '' &&
+			$this->backTranslation->hasConfiguredMachineTranslation()
+		) {
+			$translation .= Html::element( 'button', [
+				'type' => 'button',
+				'class' => 'cdx-button',
+				'data-backtranslation-button' => '1',
+			], $this->msg( 'translationqa-back-translate' )->text() );
+		}
+		$translation = Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-translation' ], $translation );
 		$html .= Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-comparison' ],
-			$this->textSection( 'translationqa-translation', $fields['translation'], $fields['language'], 'h2' ) .
+			$translation .
 			$this->textSection( 'translationqa-source', $fields['source'], $fields['sourceLanguage'], 'h2' )
 		);
 		if ( isset( $fields['documentation'] ) ) {
 			$html .= $this->documentationSection( $fields['documentation'] );
 		}
-		$this->getOutput()->addModules( 'ext.translationQA.history' );
 		if ( $detail->parentId !== null ) {
 			$link = Html::element( 'a', [
 				'href' => $title->getLocalURL( [
@@ -398,7 +412,10 @@ final class SpecialTranslationQA extends SpecialPage {
 			'data-revision-id' => $item->candidate->edit->revisionId,
 			'data-parent-id' => $detail->parentId,
 		] );
-		return Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail' ], $html );
+		$this->getOutput()->addModules( 'ext.translationQA.history' );
+		return Html::rawElement( 'div', [
+			'class' => 'mw-translationqa-detail', 'data-backtranslation-id' => $item->id,
+		], $html );
 	}
 
 	private function metadataItem( string $label, string $value ): string {

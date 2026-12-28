@@ -22,7 +22,7 @@ wfLoadExtension( 'Translate' );
 wfLoadExtension( 'TranslationQA' );
 ```
 
-From the MediaWiki root, install the six extension tables and check both commands.
+From the MediaWiki root, install the extension tables and check both commands.
 
 ```sh
 php maintenance/run.php update --quick
@@ -128,8 +128,10 @@ Each row represents one translation revision. Several revisions can share a
 source defect. The compact list links to a read-only finding detail with the
 validated model inputs, separate decisions and available explanations. Detail
 links preserve the filters and cursor for the return to the queue. Edit, history
-and revision comparison links use ordinary MediaWiki page actions. The extension adds no
-review actions.
+and revision comparison links use ordinary MediaWiki page actions. On request, back-translation
+sends the reviewed translation to all configured Translate machine translation
+providers supporting the language pair to English. It does not send the source
+or finding explanation. Results are displayed without being stored.
 
 Call `page()` with the current authority on each request. By default it
 lists confirmed candidates. Separate views cover screening findings

@@ -128,6 +128,29 @@
 	margin: 0;
 }
 
+.mw-translationqa-backtranslation {
+	margin-block: 0.75em;
+}
+
+.mw-translationqa-backtranslation h3 {
+	color: var(--color-subtle, #54595d);
+	font-size: 1em;
+	margin-block: 0.5em 0.25em;
+}
+
+.mw-translationqa-backtranslation p {
+	margin-block: 0.25em;
+}
+
+.mw-translationqa-backtranslation-text {
+	white-space: pre-wrap;
+}
+
+.mw-translationqa-backtranslation-status {
+	display: inline-block;
+	margin-inline-start: 0.5em;
+}
+
 .mw-translationqa-detail-decision {
 	border-inline-start: 3px solid var(--border-color-progressive, #36c);
 	padding-inline-start: 1em;

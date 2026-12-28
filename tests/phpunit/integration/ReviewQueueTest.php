@@ -3,6 +3,7 @@
 namespace MediaWiki\Extension\TranslationQA\Tests\Integration;
 
 use InvalidArgumentException;
+use MediaWiki\Api\ApiMain;
 use MediaWiki\Context\RequestContext;
 use MediaWiki\Exception\PermissionsError;
 use MediaWiki\Extension\Translate\MessageGroupProcessing\MessageGroups;
@@ -23,6 +24,7 @@ use MediaWiki\Extension\TranslationQA\Storage\RequestStore;
 use MediaWiki\Extension\TranslationQA\Storage\ScanReport;
 use MediaWiki\Extension\TranslationQA\Storage\ScanStore;
 use MediaWiki\HookContainer\HookContainer;
+use MediaWiki\Http\HttpRequestFactory;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Request\FauxRequest;
@@ -31,6 +33,7 @@ use MediaWiki\SpecialPage\SpecialPage;
 use MediaWiki\User\UserIdentity;
 use MediaWikiIntegrationTestCase;
 use RuntimeException;
+use Wikimedia\Http\MultiHttpClient;
 use Wikimedia\Timestamp\ConvertibleTimestamp;
 
 /**
@@ -827,6 +830,96 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertStringContainsString( 'review queue could not be loaded', $html );
 		$this->assertStringNotContainsString( 'Private error', $html );
 		$this->assertStringNotContainsString( '<table', $html );
+	}
+
+	public function testBackTranslation(): void {
+		$this->enableReviewer();
+		$config = [ 'host' => 'https://example.invalid' ];
+		$this->overrideConfigValue( 'TranslateTranslationServices', [
+			'First' => [ 'type' => 'cxserver' ] + $config,
+			'Second' => [ 'type' => 'mint' ] + $config,
+			'Broken' => [ 'type' => 'mint' ],
+		] );
+		$http = $this->createMock( HttpRequestFactory::class );
+		$http->method( 'get' )->willReturn( '{"Apertium":{"fi":["en"]},"MinT":{"fi":["en"]}}' );
+		$client = $this->createMock( MultiHttpClient::class );
+		$http->method( 'createMultiClient' )->willReturn( $client );
+		$this->setService( 'HttpRequestFactory', $http );
+		$this->seed( [ 'fi', 'sv' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'meaning', 'sv' => 'meaning' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$requests = [];
+		$client->expects( $this->exactly( 2 ) )->method( 'runMulti' )
+			->willReturnCallback( static function ( $queries ) use ( &$requests ) {
+				$requests[] = $queries;
+				$ok = [ 'response' => [
+					'code' => 200, 'reason' => 'OK', 'body' => '{"contents":"English"}', 'error' => '',
+				] ];
+				return [ count( $requests ) === 1 ? $ok : [ 'response' => [
+					'code' => 503, 'reason' => 'Unavailable', 'body' => '', 'error' => '',
+				] ], $ok ];
+			} );
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$this->assertStringContainsString( 'Back-translate to English', $page->getOutput()->getHTML() );
+		$module = ( new ApiMain() )->getModuleManager()->getModule( 'translationqa-backtranslate' );
+		$this->assertTrue( $module->mustBePosted() );
+		$this->assertSame( 'csrf', $module->needsToken() );
+		$service = $this->getServiceContainer()->getService( 'TranslationQA.BackTranslation' );
+		$this->assertSame( [], $service->translate( $this->getTestUser()->getUser(), $id ) );
+		$this->assertSame( [], $service->translate( $this->viewer(), array_key_first( $this->contexts['sv'] ) ) );
+		$this->assertSame( [], $requests );
+		$second = [ 'service' => 'Second', 'text' => 'English' ];
+		$this->assertSame( [ [ 'service' => 'First', 'text' => 'English' ], $second ],
+			$service->translate( $this->viewer(), $id ) );
+		$this->assertSame( [ $second ], $service->translate( $this->viewer(), $id ) );
+		$this->assertCount( 2, $requests[0] );
+		foreach ( $requests[0] as $request ) {
+			$this->assertStringContainsString( '/fi/en/', $request['url'] );
+			parse_str( $request['body'], $body );
+			$this->assertSame( [ 'html' => 'Synthetic fi' ], $body );
+		}
+		$this->editPage( 'Message/fi', 'Changed' );
+		$this->assertSame( [], $service->translate( $this->viewer(), $id ) );
+	}
+
+	public function testBackTranslationWhenOneProviderRejectsMarkup(): void {
+		$this->overrideConfigValue( 'TranslateTranslationServices', [
+			'Rejects markup' => [ 'type' => 'mint', 'host' => 'https://example.invalid' ],
+			'Custom label' => [
+				'type' => 'google', 'key' => 'synthetic',
+				'pairs' => 'https://example.invalid/pairs', 'url' => 'https://example.invalid/translate',
+			],
+		] );
+		$http = $this->createMock( HttpRequestFactory::class );
+		$http->method( 'get' )->willReturnCallback( static fn ( $url ) => str_contains( $url, '/pairs' )
+			? '{"data":{"languages":[{"language":"fi"},{"language":"en"}]}}'
+			: '{"MinT":{"fi":["en"]}}'
+		);
+		$client = $this->createMock( MultiHttpClient::class );
+		$http->method( 'createMultiClient' )->willReturn( $client );
+		$this->setService( 'HttpRequestFactory', $http );
+		$this->seed( [ 'fi' ], options: [ 'translations' => [ 'fi' => '[[Testi]]' ] ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'meaning' ] );
+		$requests = [];
+		$client->expects( $this->once() )->method( 'runMulti' )
+			->willReturnCallback( static function ( $queries ) use ( &$requests ) {
+				$requests = $queries;
+				return [ [ 'response' => [
+					'code' => 200, 'reason' => 'OK', 'error' => '',
+					'body' => '{"data":{"translations":[{"translatedText":"[[Test]]"}]}}',
+				] ] ];
+			} );
+		$service = $this->getServiceContainer()->getService( 'TranslationQA.BackTranslation' );
+		$this->assertSame(
+			[ [ 'service' => 'Custom label', 'text' => '[[Test]]' ] ],
+			$service->translate( $this->viewer(), array_key_first( $this->contexts['fi'] ) )
+		);
+		$this->assertCount( 1, $requests );
+		parse_str( $requests[0]['body'], $body );
+		$this->assertSame( 'fi', $body['source'] );
+		$this->assertSame( 'en', $body['target'] );
+		$this->assertSame( '[[Testi]]', $body['q'] );
 	}
 
 	public function testDetailPrioritizesReasonAndPreservesNavigation(): void {

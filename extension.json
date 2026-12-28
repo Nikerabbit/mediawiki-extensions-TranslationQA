@@ -50,11 +50,18 @@
 			"styles": "resources/review.css"
 		},
 		"ext.translationQA.history": {
-			"scripts": "resources/history.js",
+			"scripts": [
+				"resources/history.js",
+				"resources/backTranslation.js"
+			],
 			"styles": "resources/history.css",
 			"messages": [
 				"translationqa-history-author-unavailable",
-				"translationqa-history-diff-label"
+				"translationqa-history-diff-label",
+				"translationqa-back-translate",
+				"translationqa-back-translate-pending",
+				"translationqa-back-translate-unavailable",
+				"translationqa-back-translation-heading"
 			],
 			"dependencies": [
 				"mediawiki.api",
@@ -63,11 +70,20 @@
 			]
 		}
 	},
+	"APIModules": {
+		"translationqa-backtranslate": {
+			"class": "MediaWiki\\Extension\\TranslationQA\\Api\\ApiBackTranslate",
+			"services": [
+				"TranslationQA.BackTranslation"
+			]
+		}
+	},
 	"SpecialPages": {
 		"TranslationQA": {
 			"class": "MediaWiki\\Extension\\TranslationQA\\Special\\SpecialTranslationQA",
 			"services": [
-				"TranslationQA.ReviewQueue"
+				"TranslationQA.ReviewQueue",
+				"TranslationQA.BackTranslation"
 			]
 		}
 	},
