@@ -133,8 +133,8 @@ sends the reviewed translation to all configured Translate machine translation
 providers supporting the language pair to English. It does not send the source
 or finding explanation. Results are displayed without being stored.
 
-The queue defaults to findings with no human assessment. Saving Correct,
-Minor, Incorrect or Unsure records the reviewer's latest assessment, estimated
+The queue defaults to findings with no human assessment. Saving High priority,
+Low priority, Incorrect or Unsure records the reviewer's latest assessment, estimated
 visible time when available and whether back-translation was requested.
 It advances to the next finding without editing the translation or notifying
 anyone. Other administrators can record independent assessments.

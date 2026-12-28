@@ -794,6 +794,8 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertStringContainsString( '1 unassessed in this filtered list', $html );
 		$this->assertStringContainsString( 'value="unreviewed" selected', $html );
 		$this->assertStringContainsString( 'assessment=unreviewed', $html );
+		$this->assertStringContainsString( '<option value="correct">High priority</option>', $html );
+		$this->assertStringContainsString( '<option value="minor">Low priority</option>', $html );
 
 		$page = $this->specialPage( [ 'assessment' => 'reviewed' ] );
 		$page->execute( null );
@@ -989,7 +991,9 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$page = $this->specialPage( [ 'item' => (string)$id ] );
 		$page->execute( null );
 		$html = $page->getOutput()->getHTML();
-		$this->assertStringContainsString( 'Assess this report', $html );
+		$this->assertStringContainsString( 'Your assessment of the reported issue', $html );
+		$this->assertStringContainsString( '<strong>High priority</strong>', $html );
+		$this->assertStringContainsString( '<strong>Low priority</strong>', $html );
 		$this->assertStringContainsString( 'estimated visible review time', $html );
 		$this->assertStringContainsString( 'Your previous choice', $html );
 		$this->assertSame( 4, substr_count( $html, 'data-assessment-verdict=' ) );
