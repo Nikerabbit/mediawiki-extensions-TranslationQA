@@ -18,12 +18,11 @@ class BatchTest(unittest.TestCase):
     def test_budget(self):
         key = dict(limit=5, limit_remaining=1, limit_reset=None)
         self.api.return_value = (200, {"data": key})
-        self.assertTrue(batch.budget_ready(self.api, 5, None))
-        self.assertFalse(batch.budget_ready(self.api, 4, None))
-        self.assertFalse(batch.budget_ready(self.api, 5, "monthly"))
-        for change in (dict(limit=None), dict(limit_remaining=0), dict(effective_budget={"remaining_usd": 0})):
+        self.assertTrue(batch.budget_ready(self.api))
+        for change in (dict(limit=None), dict(limit=float("inf")), dict(limit_remaining=0),
+                       dict(limit_remaining=6), dict(effective_budget={"remaining_usd": 0})):
             self.api.return_value = (200, {"data": key | change})
-            self.assertFalse(batch.budget_ready(self.api, 5, None))
+            self.assertFalse(batch.budget_ready(self.api))
 
     def test_restart(self):
         method, path, raw = self.api.call_args.args

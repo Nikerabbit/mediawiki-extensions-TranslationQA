@@ -3,7 +3,6 @@
 
 import http.client
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -131,32 +130,20 @@ def proxy_call(method, path, payload):
         connection.close()
 
 
-def configuration():
-    model = os.environ.get("TQA_MODEL", "")
-    reset = os.environ.get("TQA_RESET")
-    if not MODEL.fullmatch(model) or reset not in ("monthly", "never"):
-        raise ValueError("Missing or invalid gateway configuration")
-    ceiling = float(os.environ.get("TQA_CEILING", ""))
-    if not math.isfinite(ceiling) or ceiling <= 0:
-        raise ValueError("Invalid budget ceiling")
-    return model, ceiling, None if reset == "never" else reset
-
-
 def dispatch(operation):
     action = operation["action"]
-    try:
-        model, ceiling, reset = configuration()
-    except (ValueError, KeyError):
+    model = os.environ.get("TQA_MODEL", "")
+    if not MODEL.fullmatch(model):
         if action == "submit":
             return {"state": "not-sent"}
-        raise
+        raise ValueError("Missing or invalid gateway model")
     call = proxy_call
 
     if action in ("budget", "submit"):
         if operation.get("expectedModel") != model:
             return {"state": "budget-blocked"}
     if action == "budget" and set(operation) == {"action", "expectedModel"}:
-        ready = batch.budget_ready(call, ceiling, reset)
+        ready = batch.budget_ready(call)
         return {"state": "ready" if ready else "budget-blocked"}
     if action == "submit":
         if set(operation) != {"action", "requests", "expectedModel"}:
@@ -166,7 +153,7 @@ def dispatch(operation):
             check_submission(requests)
         except (ValueError, KeyError, TypeError, OSError, RecursionError, OverflowError):
             return {"state": "not-sent"}
-        if not batch.budget_ready(call, ceiling, reset):
+        if not batch.budget_ready(call):
             return {"state": "budget-blocked"}
         state, receipt = batch.submit(call, model, requests)
         if state == "budget-blocked":

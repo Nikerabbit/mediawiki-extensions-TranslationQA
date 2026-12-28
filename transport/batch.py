@@ -37,17 +37,17 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
 
-def budget_ready(call, ceiling, reset):
-    """Fail closed on an unavailable, unlimited or unexpectedly configured ordinary key."""
+def budget_ready(call):
+    """Fail closed on an unavailable, unlimited or exhausted key."""
     try:
         status, reply = call("GET", "/api/v1/key", None)
         data = reply["data"]
         limit, left = data["limit"], data["limit_remaining"]
         effective = data.get("effective_budget")
         remaining = effective["remaining_usd"] if effective is not None else left
-        return (status == 200 and reset in (None, "monthly") and data["limit_reset"] == reset
-                and all(type(v) in (float, int) and 0 < v < math.inf for v in (limit, left, remaining, ceiling))
-                and left <= limit <= ceiling)
+        return (status == 200
+                and all(type(v) in (float, int) and 0 < v < math.inf for v in (limit, left, remaining))
+                and left <= limit)
     except (OSError, KeyError, TypeError, ValueError):
         return False
 

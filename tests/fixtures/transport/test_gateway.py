@@ -24,8 +24,6 @@ class RoutingTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {
             "TQA_MODEL": MODEL,
-            "TQA_CEILING": "25",
-            "TQA_RESET": "monthly",
         }, clear=True))
         self.proxy = self.enterContext(patch.object(gateway, "proxy_call"))
         prompt = (gateway.DATA / "reason-first.prompt.txt").read_text(encoding="utf-8")
@@ -62,7 +60,7 @@ class RoutingTest(unittest.TestCase):
         self.proxy.return_value = KEY_READY
         self.assertEqual(self.request({"action": "budget", "expectedModel": MODEL}), {"state": "ready"})
         for data in (
-            {"limit": 26}, {"limit": None}, {"limit_remaining": 0}, {"limit_reset": "never"},
+            {"limit": 24}, {"limit": None}, {"limit_remaining": 0},
             {"effective_budget": {"remaining_usd": 0}},
         ):
             with self.subTest(data=data):
@@ -78,7 +76,7 @@ class RoutingTest(unittest.TestCase):
                                  {"state": "budget-blocked"})
                 self.proxy.assert_called_once_with("GET", gateway.KEY_PATH, None)
 
-    def test_operator_configured_monthly_budget_is_supported(self):
+    def test_submit_rechecks_budget(self):
         self.proxy.side_effect = KEY_READY, ACCEPTED
         self.assertEqual(self.request(self.payload), {"state": "accepted", "batch": "batch_synthetic"})
         self.assertEqual(self.proxy.call_args_list, [
@@ -98,18 +96,18 @@ class RoutingTest(unittest.TestCase):
                 self.assertEqual(self.request(operation), {"state": "budget-blocked"})
         self.proxy.assert_not_called()
 
-    def test_reset_mismatch_rejects_budget(self):
-        self.proxy.return_value = KEY_READY
-        with patch.dict(os.environ, {"TQA_RESET": "never"}):
-            self.assertEqual(self.request({"action": "budget", "expectedModel": MODEL}),
-                             {"state": "budget-blocked"})
-        self.proxy.assert_called_once_with("GET", gateway.KEY_PATH, None)
+    def test_provider_controls_limit_and_reset(self):
+        for reset in (None, "daily", "weekly", "monthly"):
+            with self.subTest(reset=reset):
+                key = dict(limit=100, limit_remaining=50, limit_reset=reset)
+                self.proxy.return_value = (200, {"data": key})
+                self.assertEqual(self.request({"action": "budget", "expectedModel": MODEL}),
+                                 {"state": "ready"})
 
-    def test_configuration_must_be_explicit(self):
-        for variable in ("TQA_MODEL", "TQA_CEILING", "TQA_RESET"):
-            with self.subTest(variable=variable), patch.dict(os.environ, {variable: ""}):
-                self.assertIsNone(self.request({"action": "budget", "expectedModel": MODEL}))
-                self.assertEqual(self.request(self.payload), {"state": "not-sent"})
+    def test_model_must_be_explicit(self):
+        with patch.dict(os.environ, {"TQA_MODEL": ""}):
+            self.assertIsNone(self.request({"action": "budget", "expectedModel": MODEL}))
+            self.assertEqual(self.request(self.payload), {"state": "not-sent"})
         self.proxy.assert_not_called()
 
     def test_only_receipts_can_select_batch_paths(self):

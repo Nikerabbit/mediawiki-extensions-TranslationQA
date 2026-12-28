@@ -366,7 +366,9 @@ and cleanup. Keep the API key and network access out of the worker. Batch ID
 syntax does not establish ownership.
 
 Deploy the worker and its matching prompt and schema together. The worker
-reads `TQA_MODEL`, `TQA_CEILING` and `TQA_RESET` (`never` or `monthly`).
+reads `TQA_MODEL`. Configure the key limit and reset period in OpenRouter.
+Submissions require a finite key limit and positive remaining budget
+for both the key and any reported effective budget.
 Both budget and submit operations must carry the matching expected model.
 The gateway chooses the model from its own configuration. The dry-run worker
 has no connection to the service.
