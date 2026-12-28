@@ -1,0 +1,31 @@
+.mw-translationqa-history {
+	margin-block: 0.35em 0.75em;
+}
+
+.mw-translationqa-history-list {
+	margin-block: 0;
+	padding-inline-start: 1.5em;
+}
+
+.mw-translationqa-history-item {
+	margin-block: 0.2em;
+	overflow-wrap: anywhere;
+}
+
+.mw-translationqa-history-author {
+	unicode-bidi: plaintext;
+}
+
+.mw-translationqa-history-summary {
+	color: var(--color-subtle, #54595d);
+}
+
+.mw-translationqa-diff {
+	margin-block: 0.5em 1em;
+	max-width: 100%;
+	overflow-x: auto;
+}
+
+.mw-translationqa-diff-body {
+	min-width: min-content;
+}

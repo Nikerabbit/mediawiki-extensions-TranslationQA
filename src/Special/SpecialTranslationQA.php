@@ -377,18 +377,26 @@ final class SpecialTranslationQA extends SpecialPage {
 		if ( isset( $fields['documentation'] ) ) {
 			$html .= $this->documentationSection( $fields['documentation'] );
 		}
+		$this->getOutput()->addModules( 'ext.translationQA.history' );
 		if ( $detail->parentId !== null ) {
 			$html .= Html::element( 'a', [
 				'href' => $title->getLocalURL( [
 					'oldid' => $detail->parentId, 'diff' => $item->candidate->edit->revisionId,
 				] ),
 			], $this->msg( 'translationqa-link-diff' )->text() );
+			$html .= Html::element( 'div', [ 'class' => 'mw-translationqa-diff' ] );
 		}
 		$html .= Html::rawElement( 'section', [ 'class' => 'mw-translationqa-detail-history' ],
 			Html::element( 'h2', [], $this->msg( 'translationqa-recent-history' )->text() ) .
 			Html::element( 'a', [ 'href' => $title->getLocalURL( [ 'action' => 'history' ] ) ],
 				$this->msg( 'translationqa-link-history' )->text() )
 		);
+		$html .= Html::element( 'div', [
+			'class' => 'mw-translationqa-history',
+			'data-page-id' => $item->page->getId(),
+			'data-revision-id' => $item->candidate->edit->revisionId,
+			'data-parent-id' => $detail->parentId,
+		] );
 		return Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail' ], $html );
 	}
 

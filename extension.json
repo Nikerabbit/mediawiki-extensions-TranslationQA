@@ -48,6 +48,20 @@
 				"CdxTextInput"
 			],
 			"styles": "resources/review.css"
+		},
+		"ext.translationQA.history": {
+			"scripts": "resources/history.js",
+			"styles": "resources/history.css",
+			"messages": [
+				"translationqa-history-revision",
+				"translationqa-history-author-unavailable",
+				"translationqa-history-diff-label"
+			],
+			"dependencies": [
+				"mediawiki.api",
+				"mediawiki.diff.styles",
+				"mediawiki.util"
+			]
 		}
 	},
 	"SpecialPages": {

@@ -759,6 +759,9 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		] as $expected ) {
 			$this->assertStringContainsString( $expected, $html );
 		}
+		$this->assertContains( 'ext.translationQA.history', $page->getOutput()->getModules() );
+		$this->assertStringContainsString( 'data-revision-id="' . $this->edits['fi']->getId() . '"', $html );
+		$this->assertStringContainsString( 'data-parent-id="' . $this->edits['fi']->getParentId() . '"', $html );
 		$this->assertStringContainsString( '<h2>AI reason</h2>', $html );
 		$this->assertStringNotContainsString( '<h2>Confirmation</h2>', $html );
 		$this->assertStringContainsString( 'lang="fi"', $html );
