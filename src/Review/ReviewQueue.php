@@ -17,13 +17,15 @@ use MediaWiki\Page\PageIdentityValue;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Revision\RevisionLookup;
 use MediaWiki\Revision\RevisionRecord;
+use MediaWiki\User\ActorStore;
 use MediaWiki\User\UserFactory;
 use Wikimedia\Rdbms\IConnectionProvider;
 use Wikimedia\Rdbms\IDBAccessObject;
 use Wikimedia\Rdbms\IReadableDatabase;
+use Wikimedia\Rdbms\RawSQLExpression;
 use Wikimedia\Rdbms\SelectQueryBuilder;
 
-/** Read-only. Keep live and synthetic findings separate. */
+/** Keep live and synthetic findings separate; human assessments are the only writes. */
 final readonly class ReviewQueue {
 	public const RIGHT = 'translationqa-review';
 	public const STATES = [
@@ -40,6 +42,7 @@ final readonly class ReviewQueue {
 	public function __construct(
 		private bool $enabled,
 		private IConnectionProvider $connections,
+		private ActorStore $actors,
 		private UserFactory $users,
 		private RevisionDiscovery $reader,
 		private ContextBuilder $context,
@@ -65,6 +68,7 @@ final readonly class ReviewQueue {
 		?string $group = null,
 		?int $before = null,
 		?string $translator = null,
+		HumanReviewFilter $assessment = HumanReviewFilter::UNREVIEWED,
 	): ?array {
 		if ( !$this->canReview( $viewer ) ) {
 			return null;
@@ -72,7 +76,7 @@ final readonly class ReviewQueue {
 		$this->validateFilters( $state, $language, $group, $translator, $before );
 
 		$db = $this->connections->getPrimaryDatabase();
-		$query = $this->filteredItemQuery( $db, $state, $language, $group, $translator )
+		$query = $this->filteredItemQuery( $db, $state, $language, $group, $translator, $assessment )
 			->orderBy( 'tqi_id', SelectQueryBuilder::SORT_DESC )->limit( self::PAGE_SIZE + 1 );
 		if ( $before !== null ) {
 			$query->andWhere( $db->expr( 'tqi_id', '<', $before ) );
@@ -103,14 +107,15 @@ final readonly class ReviewQueue {
 		?string $language = null,
 		?string $group = null,
 		?string $translator = null,
+		HumanReviewFilter $assessment = HumanReviewFilter::UNREVIEWED,
 	): ?array {
 		if ( !$this->canReview( $viewer ) || $id < 1 ) {
 			return null;
 		}
 		$this->validateFilters( $state, $language, $group, $translator );
 		$db = $this->connections->getPrimaryDatabase();
-		$newer = $this->navigationRows( $db, $state, $language, $group, $translator, $id, true );
-		$older = $this->navigationRows( $db, $state, $language, $group, $translator, $id, false );
+		$newer = $this->navigationRows( $db, $state, $language, $group, $translator, $assessment, $id, true );
+		$older = $this->navigationRows( $db, $state, $language, $group, $translator, $assessment, $id, false );
 		$visibleNewer = $newer ? $this->visibleItems( $db, $viewer, $newer, firstOnly: true ) : [];
 		$visibleOlder = $older ? $this->visibleItems( $db, $viewer, $older, firstOnly: true ) : [];
 		return [
@@ -159,9 +164,11 @@ final readonly class ReviewQueue {
 		DecisionDisposition $state,
 		?string $language,
 		?string $group,
-		?string $translator
+		?string $translator,
+		HumanReviewFilter $assessment
 	): SelectQueryBuilder {
 		$query = $this->itemQuery( $db )->andWhere( [ 'tqi_state' => $state->value ] );
+		$this->addAssessmentFilter( $query, $assessment );
 		if ( $translator !== null ) {
 			$query->join( 'revision', null, 'rev_id = tqi_translation_rev' )
 				->join( 'actor', null, 'actor_id = rev_actor' )
@@ -180,6 +187,23 @@ final readonly class ReviewQueue {
 		return $query;
 	}
 
+	private function addAssessmentFilter(
+		SelectQueryBuilder $query,
+		HumanReviewFilter $assessment
+	): void {
+		if ( $assessment === HumanReviewFilter::ALL ) {
+			return;
+		}
+		$subquery = $query->newSubquery()->select( '1' )->from( 'tqa_human_review' )
+			->where( [ 'tqh_item = tqi_id' ] );
+		$verdict = $assessment->verdict();
+		if ( $verdict !== null ) {
+			$subquery->andWhere( [ 'tqh_verdict' => $verdict->value ] );
+		}
+		$operator = $assessment === HumanReviewFilter::UNREVIEWED ? 'NOT EXISTS' : 'EXISTS';
+		$query->andWhere( new RawSQLExpression( $operator . '(' . $subquery->getSQL() . ')' ) );
+	}
+
 	/**
 	 * @return list<\stdClass>
 	 */
@@ -189,12 +213,13 @@ final readonly class ReviewQueue {
 		?string $language,
 		?string $group,
 		?string $translator,
+		HumanReviewFilter $assessment,
 		int $id,
 		bool $newer
 	): array {
 		$operator = $newer ? '>' : '<';
 		$order = $newer ? SelectQueryBuilder::SORT_ASC : SelectQueryBuilder::SORT_DESC;
-		return iterator_to_array( $this->filteredItemQuery( $db, $state, $language, $group, $translator )
+		return iterator_to_array( $this->filteredItemQuery( $db, $state, $language, $group, $translator, $assessment )
 			->andWhere( $db->expr( 'tqi_id', $operator, $id ) )
 			->orderBy( 'tqi_id', $order )->limit( self::NAVIGATION_WINDOW )
 			->caller( __METHOD__ )->fetchResultSet(), false );
@@ -213,8 +238,44 @@ final readonly class ReviewQueue {
 		if ( !$row ) {
 			return null;
 		}
-		$result = $this->visibleItems( $db, $viewer, [ $row ], true )[0] ?? null;
+		$actor = $this->actorId( $viewer, $db );
+		$result = $this->visibleItems( $db, $viewer, [ $row ], true, false, $actor )[0] ?? null;
 		return $result instanceof ReviewDetail ? $result : null;
+	}
+
+	/**
+	 * Record or revise the assessment belonging to the reviewing authority.
+	 *
+	 * @return bool False when the finding is unavailable or stale.
+	 */
+	public function assess(
+		Authority $reviewer,
+		int $id,
+		HumanReviewVerdict $verdict,
+		?int $duration = null,
+		bool $backtranslated = false
+	): bool {
+		if ( $duration !== null && ( $duration < 0 || $duration > 2147483647 ) ) {
+			throw new InvalidArgumentException( 'Invalid assessment duration' );
+		}
+		if ( !$reviewer->getUser()->isRegistered() || !$this->detail( $reviewer, $id ) ) {
+			return false;
+		}
+		$db = $this->connections->getPrimaryDatabase();
+		$key = [
+			'tqh_item' => $id,
+			'tqh_actor' => $this->actors->acquireActorId( $reviewer->getUser(), $db ),
+		];
+		$values = [
+			'tqh_verdict' => $verdict->value,
+			'tqh_timestamp' => $db->timestamp(),
+			'tqh_duration' => $duration,
+			'tqh_backtranslated' => $backtranslated,
+		];
+		$db->newInsertQueryBuilder()->insertInto( 'tqa_human_review' )->row( $key + $values )
+			->onDuplicateKeyUpdate()->uniqueIndexFields( array_keys( $key ) )
+			->set( $values )->caller( __METHOD__ )->execute();
+		return true;
 	}
 
 	/** Keep scan selection shared by the queue and direct lookups. */
@@ -235,7 +296,8 @@ final readonly class ReviewQueue {
 	 * @return list<ReviewItem|ReviewDetail>
 	 */
 	private function visibleItems(
-		IReadableDatabase $db, Authority $viewer, array $rows, bool $detail = false, bool $firstOnly = false
+		IReadableDatabase $db, Authority $viewer, array $rows, bool $detail = false, bool $firstOnly = false,
+		?int $actor = null
 	): array {
 		$query = $db->newSelectQueryBuilder()->select( [
 			'tqm_item', 'tqm_stage', 'tqm_fingerprint', 'tqr_stage', 'tqr_id', 'tqr_scan',
@@ -245,6 +307,11 @@ final readonly class ReviewQueue {
 			->where( [ 'tqm_item' => array_column( $rows, 'tqi_id' ) ] );
 		if ( $detail ) {
 			$query->select( [ 'tqr_model', 'tqd_severity', 'tqd_reason' ] );
+			if ( $actor !== null ) {
+				$query->leftJoin( 'tqa_human_review', null, [
+					'tqh_item = tqm_item', 'tqh_actor' => $actor,
+				] )->select( 'tqh_verdict' );
+			}
 		}
 		$members = $query->caller( __METHOD__ )->fetchResultSet();
 		$byItem = [];
@@ -261,7 +328,9 @@ final readonly class ReviewQueue {
 		foreach ( $rows as $row ) {
 			$stages = $byItem[$row->tqi_id] ?? [];
 			$verdicts = [];
+			$humanReview = null;
 			foreach ( $stages as $member ) {
+				$humanReview ??= HumanReviewVerdict::tryFrom( $member->tqh_verdict ?? '' );
 				$verdict = Verdict::tryFrom( $member->tqd_verdict ?? '' );
 				if ( !$verdict || $member->tqr_state !== 'valid' || $member->tqr_restricted !== null ||
 					$member->tqd_reason_purged !== null || $member->tqr_scan !== $row->tqi_scan ||
@@ -328,10 +397,17 @@ final readonly class ReviewQueue {
 				$item, $current, $decisions[Stage::SCREENING->value],
 				$decisions[Stage::CONFIRMATION->value] ?? null,
 				$revision->getUser( RevisionRecord::FOR_PUBLIC )?->getName(),
-				$revision->getParentId() ?: null
+				$revision->getParentId() ?: null,
+				$humanReview
 			);
 		}
+
 		return $items;
+	}
+
+	private function actorId( Authority $viewer, IReadableDatabase $db ): ?int {
+		$user = $viewer->getUser();
+		return $user->isRegistered() ? $this->actors->findActorId( $user, $db ) : null;
 	}
 
 	/**

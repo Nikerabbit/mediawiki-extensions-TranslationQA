@@ -13,6 +13,7 @@ final readonly class ReviewDetail {
 		public ?ReviewStage $confirmation,
 		public ?string $author,
 		public ?int $parentId,
+		public ?HumanReviewVerdict $humanReview,
 	) {
 	}
 }

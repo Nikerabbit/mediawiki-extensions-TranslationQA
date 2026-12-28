@@ -22,6 +22,7 @@ class SchemaHooks implements LoadExtensionSchemaUpdatesHook {
 			'tqa_member',
 			'tqa_decision',
 			'tqa_request_revision',
+			'tqa_human_review',
 		] as $table ) {
 			$updater->addExtensionTable( $table, __DIR__ . "/../sql/$type/$table.sql" );
 		}

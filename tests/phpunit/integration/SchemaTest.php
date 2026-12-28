@@ -22,6 +22,7 @@ class SchemaTest extends MediaWikiIntegrationTestCase {
 			'tqa_member',
 			'tqa_decision',
 			'tqa_request_revision',
+			'tqa_human_review',
 		] as $table ) {
 			$this->assertTrue( $this->getDb()->tableExists( $table ), $table );
 		}
@@ -56,6 +57,17 @@ class SchemaTest extends MediaWikiIntegrationTestCase {
 		$decision = $this->decisionRow( 1, 'ok', 'none', '' );
 		$this->insert( 'tqa_decision', [ $decision ] );
 		$this->assertDuplicateRejected( 'tqa_decision', [ 'tqd_reason' => null ] + $decision );
+
+		$humanReview = [
+			'tqh_item' => 1,
+			'tqh_actor' => 1,
+			'tqh_verdict' => 'correct',
+			'tqh_timestamp' => $this->getDb()->timestamp( self::START ),
+			'tqh_duration' => 0,
+			'tqh_backtranslated' => 0,
+		];
+		$this->insert( 'tqa_human_review', [ $humanReview ] );
+		$this->assertDuplicateRejected( 'tqa_human_review', $humanReview );
 
 		$dependency = [ 'tqrr_request' => 1, 'tqrr_revision' => 21 ];
 		$this->insert( 'tqa_request_revision', [ $dependency ] );

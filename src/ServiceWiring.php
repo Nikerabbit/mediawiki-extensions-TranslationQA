@@ -20,6 +20,7 @@ return [
 	'TranslationQA.ReviewQueue' => static fn ( MediaWikiServices $services ) => new ReviewQueue(
 		$services->getMainConfig()->get( 'TranslationQAReviewEnabled' ) === true,
 		$services->getConnectionProvider(),
+		$services->getActorStore(),
 		$services->getUserFactory(),
 		$services->getService( 'TranslationQA.Discovery' ),
 		$services->getService( 'TranslationQA.Context' ),

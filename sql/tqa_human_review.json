@@ -1,0 +1,46 @@
+[
+	{
+		"name": "tqa_human_review",
+		"comment": "Administrator assessments of findings, keyed by local item and actor.",
+		"columns": [
+			{
+				"name": "tqh_item",
+				"comment": "Key to tqa_item.tqi_id.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqh_actor",
+				"comment": "Local actor ID of the reviewing administrator.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqh_verdict",
+				"comment": "Human assessment verdict.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 16 }
+			},
+			{
+				"name": "tqh_timestamp",
+				"comment": "Time the assessment was recorded.",
+				"type": "mwtimestamp",
+				"options": { "notnull": true }
+			},
+			{
+				"name": "tqh_duration",
+				"comment": "Optional nonnegative assessment duration in seconds.",
+				"type": "integer",
+				"options": { "notnull": false, "unsigned": true }
+			},
+			{
+				"name": "tqh_backtranslated",
+				"comment": "Whether back-translation was requested while assessing.",
+				"type": "boolean",
+				"options": { "notnull": true }
+			}
+		],
+		"pk": [ "tqh_item", "tqh_actor" ],
+		"indexes": []
+	}
+]

@@ -13,6 +13,8 @@ use MediaWiki\Extension\TranslationQA\Domain\Stage;
 use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
 use MediaWiki\Extension\TranslationQA\Evaluation\ModelResponse;
 use MediaWiki\Extension\TranslationQA\Evaluation\Verdict;
+use MediaWiki\Extension\TranslationQA\Review\HumanReviewFilter;
+use MediaWiki\Extension\TranslationQA\Review\HumanReviewVerdict;
 use MediaWiki\Extension\TranslationQA\Review\ReviewQueue;
 use MediaWiki\Extension\TranslationQA\Scheduling\LiveWorker;
 use MediaWiki\Extension\TranslationQA\Settings;
@@ -26,6 +28,7 @@ use MediaWiki\Permissions\Authority;
 use MediaWiki\Request\FauxRequest;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\SpecialPage\SpecialPage;
+use MediaWiki\User\UserIdentity;
 use MediaWikiIntegrationTestCase;
 use RuntimeException;
 use Wikimedia\Timestamp\ConvertibleTimestamp;
@@ -48,9 +51,10 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		return $this->getServiceContainer()->getService( 'TranslationQA.ReviewQueue' );
 	}
 
-	private function viewer( ?int $deny = null ): Authority {
+	private function viewer( ?int $deny = null, ?UserIdentity $user = null ): Authority {
 		$authority = $this->createStub( Authority::class );
 		$authority->method( 'isAllowed' )->willReturnCallback( static fn ( $right ) => $right === ReviewQueue::RIGHT );
+		$authority->method( 'getUser' )->willReturn( $user ?? $this->getTestUser()->getUser() );
 		$authority->method( 'authorizeRead' )->willReturnCallback(
 			static fn ( $action, $page ) => $action === 'read' && $page->getId() !== $deny
 		);
@@ -295,6 +299,106 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( [], $queue->page( $viewer, before: $item->id )['items'] );
 		$this->expectException( InvalidArgumentException::class );
 		$queue->page( $viewer, DecisionDisposition::ACCEPTED );
+	}
+
+	public function testHumanAssessmentDefaultFiltersAndReassessment(): void {
+		$this->seed();
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
+		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
+		$queue = $this->queue();
+		$viewer = $this->viewer();
+		$fi = array_key_first( $this->contexts['fi'] );
+		$sv = array_key_first( $this->contexts['sv'] );
+
+		$this->assertCount( 2, $queue->page( $viewer )['items'] );
+		$this->assertTrue( $queue->assess( $viewer, $fi, HumanReviewVerdict::CORRECT, 0, true ) );
+		$this->assertSame( HumanReviewVerdict::CORRECT, $queue->detail( $viewer, $fi )->humanReview );
+		$review = $this->getDb()->newSelectQueryBuilder()->select(
+			[ 'tqh_duration', 'tqh_backtranslated', 'tqh_verdict' ]
+		)->from( 'tqa_human_review' )->where( [
+			'tqh_item' => $fi,
+			'tqh_actor' => $this->getServiceContainer()->getActorStore()->findActorId(
+				$viewer->getUser(), $this->getDb()
+			),
+		] )->caller( __METHOD__ )->fetchRow();
+		$this->assertSame( 0, (int)$review->tqh_duration );
+		$this->assertSame( 1, (int)$review->tqh_backtranslated );
+		$this->assertSame( HumanReviewVerdict::CORRECT->value, $review->tqh_verdict );
+		$this->assertCount( 1, $queue->page( $viewer )['items'] );
+		$this->assertCount( 1, $queue->page( $viewer, assessment: HumanReviewFilter::REVIEWED )['items'] );
+		$this->assertCount( 1, $queue->page( $viewer, assessment: HumanReviewFilter::CORRECT )['items'] );
+		$this->assertSame(
+			[],
+			$queue->page( $viewer, assessment: HumanReviewFilter::UNSURE )['items']
+		);
+
+		$other = $this->getMutableTestUser( [], 'TranslationQA Other Reviewer' )->getUser();
+		$otherViewer = $this->viewer( user: $other );
+		$this->assertTrue( $queue->assess( $otherViewer, $fi, HumanReviewVerdict::UNSURE ) );
+		$this->assertTrue( $queue->assess( $viewer, $fi, HumanReviewVerdict::MINOR ) );
+		$this->assertSame(
+			[],
+			$queue->page( $viewer, assessment: HumanReviewFilter::CORRECT )['items']
+		);
+		$this->assertCount( 1, $queue->page( $viewer, assessment: HumanReviewFilter::MINOR )['items'] );
+		$this->assertCount( 1, $queue->page( $viewer, assessment: HumanReviewFilter::UNSURE )['items'] );
+		$this->assertSame( $sv, $queue->page( $viewer )['items'][0]->id );
+	}
+
+	public function testHumanAssessmentRejectsStaleAndUnauthorizedFindings(): void {
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$denied = $this->createStub( Authority::class );
+		$denied->method( 'isAllowed' )->willReturn( false );
+		$this->assertFalse( $this->queue()->assess( $denied, $id, HumanReviewVerdict::INCORRECT ) );
+
+		$this->editPage( 'Message/fi', 'Stale synthetic translation' );
+		$this->assertFalse( $this->queue()->assess( $this->viewer(), $id, HumanReviewVerdict::INCORRECT ) );
+		$this->assertSame( 0, (int)$this->getDb()->newSelectQueryBuilder()->select( 'COUNT(*)' )
+			->from( 'tqa_human_review' )->where( [ 'tqh_item' => $id ] )
+			->caller( __METHOD__ )->fetchField() );
+	}
+
+	public function testHumanAssessmentValidatesDuration(): void {
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->expectException( InvalidArgumentException::class );
+		$this->queue()->assess( $this->viewer(), $id, HumanReviewVerdict::CORRECT, -1 );
+	}
+
+	public function testHumanAssessmentPagingAndNavigationUseFilteredRows(): void {
+		$languages = [ 'fi', 'sv', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'nl', 'et', 'lv' ];
+		$this->seed( $languages );
+		foreach ( $languages as $code ) {
+			$this->record( Stage::SCREENING, [ $code => 'syntax' ] );
+			$this->record( Stage::CONFIRMATION, [ $code => 'syntax' ] );
+		}
+		$queue = $this->queue();
+		$viewer = $this->viewer();
+		$all = $queue->page( $viewer, assessment: HumanReviewFilter::ALL );
+		$this->assertCount( 10, $all['items'] );
+		$this->assertNotNull( $all['next'] );
+		$last = $queue->page(
+			$viewer, before: $all['next'], assessment: HumanReviewFilter::ALL
+		);
+		$this->assertCount( 1, $last['items'] );
+
+		$current = $all['items'][0];
+		$this->assertTrue( $queue->assess( $viewer, $current->id, HumanReviewVerdict::CORRECT ) );
+		$unreviewed = $queue->page( $viewer );
+		$this->assertCount( 10, $unreviewed['items'] );
+		$this->assertNull( $unreviewed['next'] );
+		$this->assertCount(
+			1,
+			$queue->page( $viewer, assessment: HumanReviewFilter::CORRECT )['items']
+		);
+		$this->assertNotNull(
+			$queue->navigation( $viewer, $current->id, assessment: HumanReviewFilter::ALL )['next']
+		);
 	}
 
 	public function testTranslatorFilterUsesExactAuthorsBeforePaging(): void {
