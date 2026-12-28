@@ -17,7 +17,7 @@ function loadBackTranslation( detail, button ) {
 	status.textContent = '';
 	new mw.Api().postWithToken( 'csrf', {
 		action: 'translationqa-backtranslate',
-		item: detail.dataset.backtranslationId,
+		item: detail.dataset.itemId,
 		formatversion: 2
 	} ).then( ( data ) => {
 		const result = data && data[ 'translationqa-backtranslate' ];
@@ -64,7 +64,7 @@ function loadBackTranslation( detail, button ) {
 }
 
 $( () => {
-	const detail = document.querySelector( '.mw-translationqa-detail[data-backtranslation-id]' );
+	const detail = document.querySelector( '.mw-translationqa-detail[data-item-id]' );
 	const button = detail && detail.querySelector( '[data-backtranslation-button]' );
 	if ( detail && button ) {
 		button.addEventListener( 'click', () => loadBackTranslation( detail, button ) );

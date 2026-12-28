@@ -105,7 +105,7 @@ breakdown remain available without `--fixture`.
 
 ## Administrator review
 
-The read-only `TranslationQA.ReviewQueue` service is disabled by default.
+The `TranslationQA.ReviewQueue` service is disabled by default.
 Review can remain enabled while processing is off. To enable it, set
 `$wgTranslationQAReviewEnabled = true;`. Grant `translationqa-review` only
 to the intended administrator group in site configuration. The extension
@@ -125,13 +125,19 @@ An unknown username returns no matches. Filters persist across pages and
 finding details.
 
 Each row represents one translation revision. Several revisions can share a
-source defect. The compact list links to a read-only finding detail with the
+source defect. The compact list links to a finding detail with the
 validated model inputs, separate decisions and available explanations. Detail
 links preserve the filters and cursor for the return to the queue. Edit, history
 and revision comparison links use ordinary MediaWiki page actions. On request, back-translation
 sends the reviewed translation to all configured Translate machine translation
 providers supporting the language pair to English. It does not send the source
 or finding explanation. Results are displayed without being stored.
+
+The queue defaults to findings with no human assessment. Saving Correct,
+Minor, Incorrect or Unsure records the reviewer's latest assessment, estimated
+visible time when available and whether back-translation was requested.
+It advances to the next finding without editing the translation or notifying
+anyone. Other administrators can record independent assessments.
 
 Call `page()` with the current authority on each request. By default it
 lists confirmed candidates. Separate views cover screening findings
@@ -282,7 +288,7 @@ remove superseded work from active review and check public visibility before
 showing results to administrators. On discovering a deleted or suppressed
 input, hide the report and purge explanations for its request. Never
 archive raw prompts or responses. Schema tests demonstrate the required
-relationships. Production cleanup and review actions are still pending.
+relationships. Production cleanup is still pending.
 Plan for filtering and aggregating reports by message group. Choose composite
 indexes after checking the review queries against representative MariaDB data.
 

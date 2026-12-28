@@ -4,6 +4,8 @@ namespace MediaWiki\Extension\TranslationQA\Tests\Integration;
 
 use InvalidArgumentException;
 use MediaWiki\Api\ApiMain;
+use MediaWiki\Api\ApiQueryTokens;
+use MediaWiki\Api\ApiUsageException;
 use MediaWiki\Context\RequestContext;
 use MediaWiki\Exception\PermissionsError;
 use MediaWiki\Extension\Translate\MessageGroupProcessing\MessageGroups;
@@ -30,6 +32,7 @@ use MediaWiki\Permissions\Authority;
 use MediaWiki\Request\FauxRequest;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\SpecialPage\SpecialPage;
+use MediaWiki\User\User;
 use MediaWiki\User\UserIdentity;
 use MediaWikiIntegrationTestCase;
 use RuntimeException;
@@ -42,6 +45,7 @@ use Wikimedia\Timestamp\ConvertibleTimestamp;
  * @covers \MediaWiki\Extension\TranslationQA\Review\ReviewDetail
  * @covers \MediaWiki\Extension\TranslationQA\Review\ReviewStage
  * @covers \MediaWiki\Extension\TranslationQA\Special\SpecialTranslationQA
+ * @covers \MediaWiki\Extension\TranslationQA\Api\ApiAssess
  * @group Database
  */
 class ReviewQueueTest extends MediaWikiIntegrationTestCase {
@@ -706,6 +710,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertFalse( $page->getOutput()->couldBePublicCached() );
 		$html = $page->getOutput()->getHTML();
 		$this->assertContains( 'ext.translationQA.filters', $page->getOutput()->getModules() );
+		$this->assertNotContains( 'ext.translationQA.detail', $page->getOutput()->getModules() );
 		foreach ( [ 'language', 'group', 'translator' ] as $name ) {
 			$this->assertStringContainsString( 'for="mw-translationqa-' . $name . '"', $html );
 			$this->assertStringContainsString( 'id="mw-translationqa-' . $name . '"', $html );
@@ -920,6 +925,140 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( [], $service->translate( $this->viewer(), $id ) );
 	}
 
+	private function assessmentApi(
+		array $params, User $user, bool $post = true, ?string $token = null,
+		?Authority $authority = null
+	): ApiMain {
+		$request = new FauxRequest( [], $post, [] );
+		$request->setRequestURL( '/api.php' );
+		$request->getSession()->setUser( $user );
+		$token ??= ApiQueryTokens::getToken( $user, $request->getSession(), '' )->toString();
+		$params += [ 'action' => 'translationqa-assess', 'token' => $token ];
+		$request->setParams( $post ? [] : $params, $post ? $params : [] );
+		$context = new RequestContext();
+		$context->setRequest( $request );
+		$context->setUser( $user );
+		if ( $authority !== null ) {
+			$context->setAuthority( $authority );
+		}
+		return new ApiMain( $context, true, true );
+	}
+
+	private function assertAssessmentFailure( ApiMain $api, ?string $key = null ): void {
+		try {
+			$api->execute();
+			$this->fail( 'Expected assessment request to fail' );
+		} catch ( ApiUsageException $e ) {
+			if ( $key !== null ) {
+				$this->assertSame( $key, $e->getStatusValue()->getMessages( 'error' )[0]->getKey() );
+			}
+		}
+	}
+
+	public function testAssessmentApiSavesAndReassessesOwnVerdict(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$reviewer = $this->getTestUser( [ 'sysop' ] )->getUser();
+		$params = [ 'item' => (string)$id, 'verdict' => 'correct', 'seconds' => '42', 'backtranslated' => '1' ];
+		$api = $this->assessmentApi( $params + [ 'reviewer' => 'Someone else' ], $reviewer );
+		$api->execute();
+		$this->assertTrue( $api->getResult()->getResultData()['translationqa-assess']['success'] );
+		$this->assertSame( 'private', $api->getCacheMode() );
+		$this->assertSame( HumanReviewVerdict::CORRECT, $this->queue()->detail( $reviewer, $id )->humanReview );
+		$row = $this->getDb()->newSelectQueryBuilder()->select( '*' )->from( 'tqa_human_review' )
+			->where( [ 'tqh_item' => $id ] )->caller( __METHOD__ )->fetchRow();
+		$this->assertSame( $this->getServiceContainer()->getActorStore()->findActorId(
+			$reviewer, $this->getDb()
+		), (int)$row->tqh_actor );
+		$this->assertSame( 42, (int)$row->tqh_duration );
+		$this->assertSame( 1, (int)$row->tqh_backtranslated );
+
+		$api = $this->assessmentApi( [ 'item' => (string)$id, 'verdict' => 'minor' ], $reviewer );
+		$api->execute();
+		$this->assertSame( HumanReviewVerdict::MINOR, $this->queue()->detail( $reviewer, $id )->humanReview );
+		$row = $this->getDb()->newSelectQueryBuilder()->select( '*' )->from( 'tqa_human_review' )
+			->where( [ 'tqh_item' => $id ] )->caller( __METHOD__ )->fetchRow();
+		$this->assertNull( $row->tqh_duration );
+		$this->assertSame( 0, (int)$row->tqh_backtranslated );
+		$this->assertSame( 1, (int)$this->getDb()->newSelectQueryBuilder()->select( 'COUNT(*)' )
+			->from( 'tqa_human_review' )->where( [ 'tqh_item' => $id ] )
+			->caller( __METHOD__ )->fetchField() );
+
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'Assess this report', $html );
+		$this->assertStringContainsString( 'estimated visible review time', $html );
+		$this->assertStringContainsString( 'Your previous choice', $html );
+		$this->assertSame( 4, substr_count( $html, 'data-assessment-verdict=' ) );
+		$this->assertSame( 1, substr_count( $html, 'aria-pressed="true"' ) );
+		$this->assertMatchesRegularExpression( '/data-assessment-verdict="minor"[^>]*aria-pressed="true"/', $html );
+		$this->assertContains( 'ext.translationQA.detail', $page->getOutput()->getModules() );
+		$this->assertNotContains( 'ext.translationQA.filters', $page->getOutput()->getModules() );
+
+		$other = $this->getMutableTestUser( [ 'sysop' ], 'TranslationQA API Reviewer' )->getUser();
+		$this->assertNull( $this->queue()->detail( $other, $id )->humanReview );
+		$this->assessmentApi( [
+			'item' => (string)$id, 'verdict' => 'incorrect', 'seconds' => '0', 'backtranslated' => '0',
+		], $other )->execute();
+		$this->assertSame( HumanReviewVerdict::INCORRECT, $this->queue()->detail( $other, $id )->humanReview );
+		$this->assertSame( HumanReviewVerdict::MINOR, $this->queue()->detail( $reviewer, $id )->humanReview );
+		$otherRow = $this->getDb()->newSelectQueryBuilder()->select( [ 'tqh_duration', 'tqh_backtranslated' ] )
+			->from( 'tqa_human_review' )->where( [
+				'tqh_item' => $id,
+				'tqh_actor' => $this->getServiceContainer()->getActorStore()->findActorId( $other, $this->getDb() ),
+			] )->caller( __METHOD__ )->fetchRow();
+		$this->assertSame( 0, (int)$otherRow->tqh_duration );
+		$this->assertSame( 0, (int)$otherRow->tqh_backtranslated );
+	}
+
+	public function testAssessmentApiRejectsInvalidRequestsAndInaccessibleFindings(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$reviewer = $this->getTestUser( [ 'sysop' ] )->getUser();
+		$params = [ 'item' => (string)$id, 'verdict' => 'unsure' ];
+		$module = ( new ApiMain() )->getModuleManager()->getModule( 'translationqa-assess' );
+		$this->assertTrue( $module->isWriteMode() );
+		$this->assertTrue( $module->mustBePosted() );
+		$this->assertSame( 'csrf', $module->needsToken() );
+		$this->assertAssessmentFailure( $this->assessmentApi( $params, $reviewer, token: 'bad-token' ),
+			'apierror-badtoken' );
+		$this->assertAssessmentFailure( $this->assessmentApi( $params, $reviewer, token: '' ) );
+		$this->assertAssessmentFailure( $this->assessmentApi( $params, $reviewer, post: false ),
+			'apierror-mustbeposted' );
+		$this->assertAssessmentFailure( $this->assessmentApi( [ 'verdict' => 'unsure' ], $reviewer ) );
+		$this->assertAssessmentFailure( $this->assessmentApi( [ 'item' => (string)$id ], $reviewer ) );
+		foreach ( [
+			[ 'item' => '0' ], [ 'item' => '-1' ], [ 'item' => '1.5' ],
+			[ 'item' => '999999999999999999999999999999999' ],
+			[ 'verdict' => 'other' ], [ 'seconds' => '-1' ], [ 'seconds' => '1.5' ],
+			[ 'seconds' => '2147483648' ], [ 'backtranslated' => 'maybe' ],
+		] as $invalid ) {
+			$this->assertAssessmentFailure( $this->assessmentApi( $invalid + $params, $reviewer ) );
+		}
+		$denied = $this->getTestUser()->getUser();
+		$this->assertAssessmentFailure( $this->assessmentApi( $params, $denied ),
+			'translationqa-assess-unavailable' );
+		$anonymous = $this->getServiceContainer()->getUserFactory()->newAnonymous();
+		$anonymousAuthority = $this->viewer( user: $anonymous );
+		$this->assertTrue( $this->queue()->canReview( $anonymousAuthority ) );
+		$this->assertAssessmentFailure( $this->assessmentApi( $params, $anonymous, authority: $anonymousAuthority ),
+			'translationqa-assess-unavailable' );
+		$this->assertAssessmentFailure( $this->assessmentApi(
+			[ 'item' => (string)( $id + 100000 ) ] + $params, $reviewer
+		), 'translationqa-assess-unavailable' );
+		$this->editPage( 'Message/fi', 'Changed synthetic translation' );
+		$this->assertAssessmentFailure( $this->assessmentApi( $params, $reviewer ),
+			'translationqa-assess-unavailable' );
+		$this->assertSame( 0, (int)$this->getDb()->newSelectQueryBuilder()->select( 'COUNT(*)' )
+			->from( 'tqa_human_review' )->where( [ 'tqh_item' => $id ] )
+			->caller( __METHOD__ )->fetchField() );
+	}
+
 	public function testBackTranslationWhenOneProviderRejectsMarkup(): void {
 		$this->overrideConfigValue( 'TranslateTranslationServices', [
 			'Rejects markup' => [ 'type' => 'mint', 'host' => 'https://example.invalid' ],
@@ -993,7 +1132,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		] as $expected ) {
 			$this->assertStringContainsString( $expected, $html );
 		}
-		$this->assertContains( 'ext.translationQA.history', $page->getOutput()->getModules() );
+		$this->assertContains( 'ext.translationQA.detail', $page->getOutput()->getModules() );
 		$this->assertStringContainsString( 'data-revision-id="' . $this->edits['fi']->getId() . '"', $html );
 		$this->assertStringContainsString( 'data-parent-id="' . $this->edits['fi']->getParentId() . '"', $html );
 		$this->assertStringContainsString( '<h2>AI reason</h2>', $html );

@@ -49,13 +49,18 @@
 			],
 			"styles": "resources/review.css"
 		},
-		"ext.translationQA.history": {
+		"ext.translationQA.detail": {
 			"scripts": [
 				"resources/history.js",
-				"resources/backTranslation.js"
+				"resources/backTranslation.js",
+				"resources/assessment.js"
 			],
-			"styles": "resources/history.css",
+			"styles": [
+				"resources/history.css",
+				"resources/assessment.css"
+			],
 			"messages": [
+				"translationqa-assess-unavailable",
 				"translationqa-history-author-unavailable",
 				"translationqa-history-diff-label",
 				"translationqa-back-translate",
@@ -71,6 +76,12 @@
 		}
 	},
 	"APIModules": {
+		"translationqa-assess": {
+			"class": "MediaWiki\\Extension\\TranslationQA\\Api\\ApiAssess",
+			"services": [
+				"TranslationQA.ReviewQueue"
+			]
+		},
 		"translationqa-backtranslate": {
 			"class": "MediaWiki\\Extension\\TranslationQA\\Api\\ApiBackTranslate",
 			"services": [

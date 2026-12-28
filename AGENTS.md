@@ -4,7 +4,7 @@ TranslationQA requires PHP 8.4 or newer, MediaWiki master, and Translate.
 Follow MediaWiki coding conventions and keep the extension self-contained.
 
 The extension is off by default. Dry-run and live processing are explicit
-configuration choices. Keep administrator review read-only and opt-in, use
+configuration choices. Keep administrator review opt-in and limit review writes to assessments. Use
 synthetic fixtures for tests, and keep credentials and deployment outside the
 extension.
 

@@ -7,6 +7,7 @@ use MediaWiki\Extension\TranslationQA\Domain\Candidate;
 use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
 use MediaWiki\Extension\TranslationQA\Review\BackTranslationService;
 use MediaWiki\Extension\TranslationQA\Review\HumanReviewFilter;
+use MediaWiki\Extension\TranslationQA\Review\HumanReviewVerdict;
 use MediaWiki\Extension\TranslationQA\Review\ReviewDetail;
 use MediaWiki\Extension\TranslationQA\Review\ReviewItem;
 use MediaWiki\Extension\TranslationQA\Review\ReviewQueue;
@@ -400,7 +401,9 @@ final class SpecialTranslationQA extends SpecialPage {
 		$item = $detail->item;
 		$title = Title::newFromPageIdentity( $item->page );
 		$html = $this->queue->live ? '' : $this->notice();
-		$html .= $this->navigation( $filters, $detail );
+		$html .= Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-navigation' ],
+			$this->navigation( $filters, $detail )
+		);
 		$metadata = $this->metadataItem( 'translationqa-detail-page', $title->getPrefixedText() );
 		$metadata .= $this->metadataItem( 'translationqa-detail-language', $item->candidate->language );
 		$metadata .= $this->metadataItem( 'translationqa-detail-author',
@@ -441,6 +444,9 @@ final class SpecialTranslationQA extends SpecialPage {
 		if ( isset( $fields['documentation'] ) ) {
 			$html .= $this->documentationSection( $fields['documentation'] );
 		}
+		if ( $this->getAuthority()->getUser()->isRegistered() ) {
+			$html .= $this->assessmentControls( $detail );
+		}
 		if ( $detail->parentId !== null ) {
 			$link = Html::element( 'a', [
 				'href' => $title->getLocalURL( [
@@ -461,10 +467,42 @@ final class SpecialTranslationQA extends SpecialPage {
 			'data-revision-id' => $item->candidate->edit->revisionId,
 			'data-parent-id' => $detail->parentId,
 		] );
-		$this->getOutput()->addModules( 'ext.translationQA.history' );
+		$this->getOutput()->addModules( 'ext.translationQA.detail' );
 		return Html::rawElement( 'div', [
-			'class' => 'mw-translationqa-detail', 'data-backtranslation-id' => $item->id,
+			'class' => 'mw-translationqa-detail', 'data-item-id' => $item->id,
 		], $html );
+	}
+
+	private function assessmentControls( ReviewDetail $detail ): string {
+		$buttons = '';
+		foreach ( HumanReviewVerdict::cases() as $verdict ) {
+			$buttons .= Html::rawElement( 'button', [
+				'type' => 'button',
+				'class' => 'cdx-button mw-translationqa-assess-button',
+				'data-assessment-verdict' => $verdict->value,
+				'aria-pressed' => $detail->humanReview === $verdict ? 'true' : 'false',
+				'disabled' => true,
+			], Html::element( 'strong', [], $this->msg( 'translationqa-human-' . $verdict->value )->text() ) .
+				Html::element( 'span', [], $this->msg( 'translationqa-assess-' . $verdict->value )->text() ) .
+				( $detail->humanReview === $verdict
+					? Html::element( 'span', [ 'class' => 'mw-translationqa-assess-previous' ],
+						$this->msg( 'translationqa-assess-previous' )->text() )
+					: '' )
+			);
+		}
+		return Html::rawElement( 'fieldset', [ 'class' => 'mw-translationqa-assess' ],
+			Html::element( 'legend', [], $this->msg( 'translationqa-assess-heading' )->text() ) .
+			Html::element( 'p', [ 'class' => 'mw-translationqa-assess-note' ],
+				$this->msg( 'translationqa-assess-note' )->text() ) .
+			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-assess-buttons' ], $buttons ) .
+			Html::element( 'p', [
+				'class' => 'mw-translationqa-assess-status',
+				'role' => 'alert',
+			] ) .
+			Html::rawElement( 'noscript', [],
+				Html::element( 'p', [], $this->msg( 'translationqa-assess-requires-js' )->text() )
+			)
+		);
 	}
 
 	private function metadataItem( string $label, string $value ): string {
