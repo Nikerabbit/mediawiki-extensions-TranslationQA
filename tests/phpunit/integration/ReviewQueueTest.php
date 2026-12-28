@@ -398,6 +398,75 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertNull( $last['next'] );
 	}
 
+	public function testFindingNavigationUsesFilteredIDOrderAcrossPages(): void {
+		$this->enableReviewer();
+		$languages = [ 'fi', 'sv', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'nl', 'et', 'lv', 'ro' ];
+		$this->seed( $languages );
+		foreach ( $languages as $code ) {
+			$this->record( Stage::SCREENING, [ $code => 'syntax' ] );
+		}
+		$viewer = $this->viewer();
+		$author = $this->edits['fi']->getUser( RevisionRecord::FOR_PUBLIC )->getName();
+		$filters = [
+			'state' => DecisionDisposition::NEEDS_CONFIRMATION,
+			'group' => 'test',
+			'translator' => $author,
+		];
+		$first = $this->queue()->page(
+			$viewer, $filters['state'], group: $filters['group'], translator: $filters['translator']
+		);
+		$this->assertCount( 10, $first['items'] );
+		$second = $this->queue()->page(
+			$viewer, $filters['state'], before: $first['next'], group: 'test'
+		);
+		$this->assertCount( 2, $second['items'] );
+		$current = $first['items'][9];
+		$navigation = $this->queue()->navigation(
+			$viewer, $current->id, DecisionDisposition::NEEDS_CONFIRMATION,
+			group: 'test', translator: str_replace( ' ', '_', $author )
+		);
+		$this->assertSame( $first['items'][8]->id, $navigation['previous'] );
+		$this->assertSame( $second['items'][0]->id, $navigation['next'] );
+
+		$page = $this->specialPage( [
+			'state' => 'needs-confirmation', 'group' => 'test',
+			'translator' => str_replace( ' ', '_', $author ), 'before' => (string)$first['next'],
+			'item' => (string)$current->id,
+		] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'rel="prev"', $html );
+		$this->assertStringContainsString( 'rel="next"', $html );
+		$this->assertSame( 1, preg_match( '/href="([^"]*)"[^>]*rel="prev"/', $html, $match ) );
+		$this->assertStringContainsString( 'before=', $match[1] );
+		$this->assertStringContainsString( 'group=test', $match[1] );
+		$this->assertStringContainsString( 'translator=', $match[1] );
+		$this->assertSame( 1, preg_match( '/href="([^"]*)"[^>]*>Back to results<\/a>/', $html, $match ) );
+		$this->assertStringContainsString( 'before=' . $first['next'], $match[1] );
+	}
+
+	public function testFindingNavigationSkipsStaleAndHiddenRowsAndDeniesReviewers(): void {
+		$languages = [ 'fi', 'sv', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'nl', 'et', 'lv', 'ro', 'uk' ];
+		$this->seed( $languages );
+		foreach ( $languages as $code ) {
+			$this->record( Stage::SCREENING, [ $code => 'syntax' ] );
+		}
+		$first = $this->queue()->page( $this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION );
+		$current = $first['items'][9];
+		$second = $this->queue()->page(
+			$this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION, before: $first['next']
+		);
+		$this->editPage( 'Message/' . $second['items'][0]->candidate->language, 'Stale' );
+		$navigation = $this->queue()->navigation(
+			$this->viewer( $second['items'][1]->page->getId() ), $current->id,
+			DecisionDisposition::NEEDS_CONFIRMATION
+		);
+		$this->assertSame( $second['items'][2]->id, $navigation['next'] );
+		$this->assertNull( $this->queue()->navigation(
+			$this->getTestUser()->getUser(), $current->id, DecisionDisposition::NEEDS_CONFIRMATION
+		) );
+	}
+
 	/** @covers \MediaWiki\Extension\TranslationQA\Scheduling\LiveWorker */
 	public function testLiveScreeningAndDrain(): void {
 		$this->enableReviewer();

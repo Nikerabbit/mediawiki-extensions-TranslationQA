@@ -86,5 +86,8 @@
 	"translationqa-empty": "No matching findings to display.",
 	"translationqa-empty-more": "No findings to display on this page. Older results may still be available.",
 	"translationqa-newest": "Newest results",
-	"translationqa-older": "Older results"
+	"translationqa-older": "Older results",
+	"translationqa-navigation-previous": "Previous (newer)",
+	"translationqa-navigation-next": "Next (older)",
+	"translationqa-navigation-limited": "Some adjacent findings may be unavailable; return to the results to continue."
 }

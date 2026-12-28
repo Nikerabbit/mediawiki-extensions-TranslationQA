@@ -347,9 +347,7 @@ final class SpecialTranslationQA extends SpecialPage {
 		$item = $detail->item;
 		$title = Title::newFromPageIdentity( $item->page );
 		$html = $this->notice();
-		$html .= Html::element( 'a', [
-			'href' => $this->getPageTitle()->getLocalURL( $this->filterQuery( $filters ) ),
-		], $this->msg( 'translationqa-back' )->text() );
+		$html .= $this->navigation( $filters, $detail );
 		$metadata = $this->metadataItem( 'translationqa-detail-page', $title->getPrefixedText() );
 		$metadata .= $this->metadataItem( 'translationqa-detail-language', $item->candidate->language );
 		$metadata .= $this->metadataItem( 'translationqa-detail-author',
@@ -461,5 +459,38 @@ final class SpecialTranslationQA extends SpecialPage {
 			'a', [ 'href' => $this->getPageTitle()->getLocalURL( $query ) ],
 			$this->msg( 'translationqa-newest' )->text()
 		);
+	}
+
+	/**
+	 * @param array{state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int} $filters
+	 */
+	private function navigation( array $filters, ReviewDetail $detail ): string {
+		$back = Html::element( 'a', [
+			'href' => $this->getPageTitle()->getLocalURL( $this->filterQuery( $filters ) ),
+		], $this->msg( 'translationqa-back' )->text() );
+		$navigation = $this->queue->navigation(
+			$this->getAuthority(), $detail->item->id, $filters['state'],
+			$filters['language'], $filters['group'], $filters['translator']
+		);
+		if ( $navigation === null ) {
+			return $back;
+		}
+		$query = $this->filterQuery( $filters );
+		$links = [ $back ];
+		foreach ( [ 'previous' => 'prev', 'next' => 'next' ] as $direction => $rel ) {
+			if ( $navigation[$direction] === null ) {
+				continue;
+			}
+			$links[] = Html::element( 'a', [
+				'href' => $this->getPageTitle()->getLocalURL( $query + [ 'item' => $navigation[$direction] ] ),
+				'rel' => $rel,
+			], $this->msg( 'translationqa-navigation-' . $direction )->text() );
+		}
+		if ( $navigation['limited'] ) {
+			$links[] = Html::element(
+				'span', [], $this->msg( 'translationqa-navigation-limited' )->text()
+			);
+		}
+		return implode( ' | ', $links );
 	}
 }

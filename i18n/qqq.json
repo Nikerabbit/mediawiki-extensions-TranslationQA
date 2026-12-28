@@ -86,5 +86,8 @@
 	"translationqa-empty": "Shown when a review queue slice contains no visible findings and there is no older slice.",
 	"translationqa-empty-more": "Shown when a review queue slice contains no visible findings but an older slice exists.",
 	"translationqa-newest": "Link to the newest results with the current filters.",
-	"translationqa-older": "Link to the next older bounded slice of the review queue."
+	"translationqa-older": "Link to the next older bounded slice of the review queue.",
+	"translationqa-navigation-previous": "Link from a finding to the previous newer finding in the current filtered queue.",
+	"translationqa-navigation-next": "Link from a finding to the next older finding in the current filtered queue.",
+	"translationqa-navigation-limited": "Notice that a bounded adjacent-finding lookup found only unavailable findings; the reviewer can return to paginated results."
 }

@@ -33,6 +33,7 @@ final readonly class ReviewQueue {
 		DecisionDisposition::LOW_ISSUE,
 	];
 	private const PAGE_SIZE = 10;
+	private const NAVIGATION_WINDOW = 10;
 	private const SUMMARY_COUNT_LIMIT = 1000;
 	public bool $live;
 
@@ -68,32 +69,11 @@ final readonly class ReviewQueue {
 		if ( !$this->canReview( $viewer ) ) {
 			return null;
 		}
-		if ( !in_array( $state, self::STATES, true ) || ( $before !== null && $before < 1 ) ||
-			( $language !== null && ( $language === '' || strlen( $language ) > Candidate::LANGUAGE_BYTES ) ) ||
-			( $group !== null && ( $group === '' || strlen( $group ) > Candidate::GROUP_BYTES ) ) ||
-			( $translator !== null && $translator === '' )
-		) {
-			throw new InvalidArgumentException( 'Invalid review filter' );
-		}
+		$this->validateFilters( $state, $language, $group, $translator, $before );
 
 		$db = $this->connections->getPrimaryDatabase();
-		$query = $this->itemQuery( $db )->andWhere( [ 'tqi_state' => $state->value ] )
+		$query = $this->filteredItemQuery( $db, $state, $language, $group, $translator )
 			->orderBy( 'tqi_id', SelectQueryBuilder::SORT_DESC )->limit( self::PAGE_SIZE + 1 );
-		if ( $translator !== null ) {
-			$query->join( 'revision', null, 'rev_id = tqi_translation_rev' )
-				->join( 'actor', null, 'actor_id = rev_actor' )
-				->andWhere( [
-					'actor_name' => $this->normalizeTranslator( $translator ),
-					$db->expr( 'actor_user', '!=', null ),
-					'rev_deleted' => 0,
-				] );
-		}
-		if ( $language !== null ) {
-			$query->andWhere( [ 'tqi_target_lang' => $language ] );
-		}
-		if ( $group !== null ) {
-			$query->andWhere( [ 'tqi_group' => $group ] );
-		}
 		if ( $before !== null ) {
 			$query->andWhere( $db->expr( 'tqi_id', '<', $before ) );
 		}
@@ -106,6 +86,39 @@ final readonly class ReviewQueue {
 		/** @var list<ReviewItem> $items */
 		$items = $rows ? $this->visibleItems( $db, $viewer, $rows ) : [];
 		return [ 'items' => $items, 'next' => $next ];
+	}
+
+	/**
+	 * Find adjacent currently visible findings in the filtered ID order.
+	 *
+	 * The before cursor is intentionally not accepted: detail navigation follows
+	 * the filtered queue, rather than being limited to the page that opened it.
+	 *
+	 * @return array{previous:?int,next:?int,limited:bool}|null
+	 */
+	public function navigation(
+		Authority $viewer,
+		int $id,
+		DecisionDisposition $state = DecisionDisposition::CANDIDATE,
+		?string $language = null,
+		?string $group = null,
+		?string $translator = null,
+	): ?array {
+		if ( !$this->canReview( $viewer ) || $id < 1 ) {
+			return null;
+		}
+		$this->validateFilters( $state, $language, $group, $translator );
+		$db = $this->connections->getPrimaryDatabase();
+		$newer = $this->navigationRows( $db, $state, $language, $group, $translator, $id, true );
+		$older = $this->navigationRows( $db, $state, $language, $group, $translator, $id, false );
+		$visibleNewer = $newer ? $this->visibleItems( $db, $viewer, $newer, firstOnly: true ) : [];
+		$visibleOlder = $older ? $this->visibleItems( $db, $viewer, $older, firstOnly: true ) : [];
+		return [
+			'previous' => $visibleNewer ? $visibleNewer[0]->id : null,
+			'next' => $visibleOlder ? $visibleOlder[0]->id : null,
+			'limited' => ( $newer && !$visibleNewer && count( $newer ) === self::NAVIGATION_WINDOW ) ||
+				( $older && !$visibleOlder && count( $older ) === self::NAVIGATION_WINDOW ),
+		];
 	}
 
 	/**
@@ -123,6 +136,68 @@ final readonly class ReviewQueue {
 			throw new InvalidArgumentException( 'Invalid review filter' );
 		}
 		return $user->getName();
+	}
+
+	private function validateFilters(
+		DecisionDisposition $state,
+		?string $language,
+		?string $group,
+		?string $translator,
+		?int $before = null
+	): void {
+		if ( !in_array( $state, self::STATES, true ) || ( $before !== null && $before < 1 ) ||
+			( $language !== null && ( $language === '' || strlen( $language ) > Candidate::LANGUAGE_BYTES ) ) ||
+			( $group !== null && ( $group === '' || strlen( $group ) > Candidate::GROUP_BYTES ) ) ||
+			( $translator !== null && $translator === '' )
+		) {
+			throw new InvalidArgumentException( 'Invalid review filter' );
+		}
+	}
+
+	private function filteredItemQuery(
+		IReadableDatabase $db,
+		DecisionDisposition $state,
+		?string $language,
+		?string $group,
+		?string $translator
+	): SelectQueryBuilder {
+		$query = $this->itemQuery( $db )->andWhere( [ 'tqi_state' => $state->value ] );
+		if ( $translator !== null ) {
+			$query->join( 'revision', null, 'rev_id = tqi_translation_rev' )
+				->join( 'actor', null, 'actor_id = rev_actor' )
+				->andWhere( [
+					'actor_name' => $this->normalizeTranslator( $translator ),
+					$db->expr( 'actor_user', '!=', null ),
+					'rev_deleted' => 0,
+				] );
+		}
+		if ( $language !== null ) {
+			$query->andWhere( [ 'tqi_target_lang' => $language ] );
+		}
+		if ( $group !== null ) {
+			$query->andWhere( [ 'tqi_group' => $group ] );
+		}
+		return $query;
+	}
+
+	/**
+	 * @return list<\stdClass>
+	 */
+	private function navigationRows(
+		IReadableDatabase $db,
+		DecisionDisposition $state,
+		?string $language,
+		?string $group,
+		?string $translator,
+		int $id,
+		bool $newer
+	): array {
+		$operator = $newer ? '>' : '<';
+		$order = $newer ? SelectQueryBuilder::SORT_ASC : SelectQueryBuilder::SORT_DESC;
+		return iterator_to_array( $this->filteredItemQuery( $db, $state, $language, $group, $translator )
+			->andWhere( $db->expr( 'tqi_id', $operator, $id ) )
+			->orderBy( 'tqi_id', $order )->limit( self::NAVIGATION_WINDOW )
+			->caller( __METHOD__ )->fetchResultSet(), false );
 	}
 
 	/** Return only a currently reviewable finding, without revealing why one is unavailable. */
@@ -156,10 +231,11 @@ final readonly class ReviewQueue {
 	 * @param Authority $viewer
 	 * @param list<\stdClass> $rows
 	 * @param bool $detail Load stored decision details only for a direct lookup
+	 * @param bool $firstOnly Stop rebuilding contexts after finding a navigation target.
 	 * @return list<ReviewItem|ReviewDetail>
 	 */
 	private function visibleItems(
-		IReadableDatabase $db, Authority $viewer, array $rows, bool $detail = false
+		IReadableDatabase $db, Authority $viewer, array $rows, bool $detail = false, bool $firstOnly = false
 	): array {
 		$query = $db->newSelectQueryBuilder()->select( [
 			'tqm_item', 'tqm_stage', 'tqm_fingerprint', 'tqr_stage', 'tqr_id', 'tqr_scan',
@@ -226,6 +302,9 @@ final readonly class ReviewQueue {
 			);
 			if ( !$detail ) {
 				$items[] = $item;
+				if ( $firstOnly ) {
+					break;
+				}
 				continue;
 			}
 			if ( !$this->currentNeighbours( $db, $stages, $dependencies, $item->id ) ) {
