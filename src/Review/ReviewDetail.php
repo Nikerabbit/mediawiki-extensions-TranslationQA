@@ -11,7 +11,6 @@ final readonly class ReviewDetail {
 		public ReviewItem $item,
 		public PreparedContext $context,
 		public ReviewStage $screening,
-		public ?ReviewStage $confirmation,
 		public ?UserIdentity $author,
 		public ?int $parentId,
 		public ?HumanReviewVerdict $humanReview,

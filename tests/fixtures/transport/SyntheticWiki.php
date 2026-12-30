@@ -26,10 +26,6 @@ final class SyntheticWiki implements RevisionDiscovery, ContextBuilder {
 		return true;
 	}
 
-	public function nonPublicRevisions( array $revisionIds ): array|Exclusion {
-		return [];
-	}
-
 	public function prepare( Candidate $candidate ): PreparedContext|Exclusion {
 		$id = $candidate->pageId;
 		return new PreparedContext(

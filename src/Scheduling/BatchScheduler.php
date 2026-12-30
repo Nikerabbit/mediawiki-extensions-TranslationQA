@@ -42,6 +42,9 @@ final readonly class BatchScheduler {
 			'requests' => 0,
 			'bytes' => [ 'source' => 0, 'translation' => 0, 'documentation' => 0, 'body' => 0 ],
 		];
+		if ( $stage !== Stage::SCREENING ) {
+			return $totals;
+		}
 		foreach ( $this->batches( $scan, $stage, $now, $size, $limit ) as [ $request, $prefix, $pending ] ) {
 			/** @var ModelResponse|null $response */
 			$response = $fixture ? $fixture( $request ) : null;
@@ -122,16 +125,10 @@ final readonly class BatchScheduler {
 		if ( !$rows ) {
 			return 'ignored';
 		}
-		$original = $this->store->dependencies( (int)$rows[0]->tqr_id );
-		$failure = $this->checkVisibility( $original, $now );
-		if ( $failure ) {
-			return $failure->type === ExclusionType::UNAVAILABLE ? 'retry' : 'ignored';
-		}
-		$current = [];
 		$response = $providerFailure
 			? ModelResponse::providerFailure() : ModelResponse::fromDecoded( count( $rows ), $response );
 		foreach ( $rows as $row ) {
-			$context = $this->prepare( $row, Stage::SCREENING, $now );
+			$context = $this->prepare( $row, Stage::SCREENING );
 			if ( $context instanceof Exclusion && $context->type === ExclusionType::UNAVAILABLE ) {
 				return 'retry';
 			}
@@ -142,10 +139,6 @@ final readonly class BatchScheduler {
 				$response = null;
 				break;
 			}
-			array_push( $current, ...$context->revisionIds );
-		}
-		if ( array_diff( $current, $original ) || array_diff( $original, $current ) ) {
-			$response = null;
 		}
 		if ( !$this->store->finish( $rows, $response, $now ) ) {
 			return 'ignored';
@@ -162,7 +155,7 @@ final readonly class BatchScheduler {
 			while ( $rows && count( $pending ) < $size ) {
 				$row = array_pop( $rows );
 				$id = (int)$row->tqi_id;
-				$context = $this->prepare( $row, $stage, $now );
+				$context = $this->prepare( $row, $stage );
 				if ( $context instanceof Exclusion ) {
 					$this->store->exclude( $id, $stage, $context, $now );
 					continue;
@@ -174,7 +167,7 @@ final readonly class BatchScheduler {
 			try {
 				$request = ModelRequest::nextFull(
 					bin2hex( random_bytes( 16 ) ), array_values( $inputs ), $size,
-					$stage === Stage::SCREENING ? 'none' : 'low'
+					'none'
 				);
 			} catch ( LengthException ) {
 				$first = array_key_first( $pending );
@@ -192,59 +185,22 @@ final readonly class BatchScheduler {
 		}
 	}
 
-	private function prepare( \stdClass $row, Stage $stage, int $now ): PreparedContext|Exclusion {
-		$original = [];
-		if ( $stage === Stage::CONFIRMATION ) {
-			$original = $this->store->dependencies( (int)$row->tqm_request );
-			$failure = $this->checkVisibility( $original, $now );
-			if ( $failure ) {
-				return $failure;
-			}
+	private function prepare( \stdClass $row, Stage $stage ): PreparedContext|Exclusion {
+		if ( $stage !== Stage::SCREENING ) {
+			return new Exclusion( ExclusionType::PERMANENT, 'unsupported-stage' );
 		}
 		$candidate = ScanStore::candidateFromRow( $row );
 		$check = $this->reader->recheck( $candidate );
 		if ( $check instanceof Exclusion ) {
 			return $check;
 		}
-		$result = $this->builder->prepare( $candidate );
-		if ( $stage === Stage::CONFIRMATION && $result instanceof PreparedContext &&
-			( $result->input->fingerprint() !== $row->tqm_fingerprint ||
-				array_diff( $result->revisionIds, $original ) ||
-				$result->documentationRevisionId !== ( $row->tqi_documentation_rev === null
-					? null : (int)$row->tqi_documentation_rev ) )
-		) {
-			return new Exclusion( ExclusionType::STALE, 'context-changed' );
-		}
-		return $result;
-	}
-
-	private function checkVisibility( array $ids, int $now ): ?Exclusion {
-		if ( !$ids ) {
-			return new Exclusion( ExclusionType::UNAVAILABLE, 'missing-dependencies' );
-		}
-		$restricted = $this->reader->nonPublicRevisions( $ids );
-		if ( $restricted instanceof Exclusion ) {
-			return $restricted;
-		}
-		if ( $restricted ) {
-			$this->store->restrict( $restricted, $now );
-			return new Exclusion( ExclusionType::PERMANENT, 'restricted' );
-		}
-		return null;
+		return $this->builder->prepare( $candidate );
 	}
 
 	/** @param array<int,PreparedContext> $items */
 	private function stillCurrent( array $items, array $pending, Stage $stage, int $now ): bool {
-		$ids = [];
-		foreach ( $items as $context ) {
-			array_push( $ids, ...$context->revisionIds );
-		}
-		$failure = $this->checkVisibility( array_unique( $ids ), $now );
-		if ( $failure ) {
-			return false;
-		}
 		foreach ( $items as $id => $context ) {
-			$current = $this->prepare( $pending[$id][0], $stage, $now );
+			$current = $this->prepare( $pending[$id][0], $stage );
 			if ( $current instanceof Exclusion ) {
 				$this->store->exclude( $id, $stage, $current, $now );
 				return false;

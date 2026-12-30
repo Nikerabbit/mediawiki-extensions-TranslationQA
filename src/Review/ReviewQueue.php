@@ -74,7 +74,7 @@ final readonly class ReviewQueue {
 	 */
 	public function page(
 		Authority $viewer,
-		DecisionDisposition $state = DecisionDisposition::CANDIDATE,
+		DecisionDisposition $state = DecisionDisposition::NEEDS_CONFIRMATION,
 		?string $language = null,
 		?string $group = null,
 		?int $before = null,
@@ -115,7 +115,7 @@ final readonly class ReviewQueue {
 	public function navigation(
 		Authority $viewer,
 		int $id,
-		DecisionDisposition $state = DecisionDisposition::CANDIDATE,
+		DecisionDisposition $state = DecisionDisposition::NEEDS_CONFIRMATION,
 		?string $language = null,
 		?string $group = null,
 		?string $translator = null,
@@ -185,7 +185,10 @@ final readonly class ReviewQueue {
 		HumanReviewFilter $assessment,
 		FollowUpFilter $followup
 	): SelectQueryBuilder {
-		$query = $this->itemQuery( $db )->andWhere( [ 'tqi_state' => $state->value ] );
+		$states = $state === DecisionDisposition::NEEDS_CONFIRMATION
+			? [ $state->value, DecisionDisposition::CANDIDATE->value ]
+			: [ $state->value ];
+		$query = $this->itemQuery( $db )->andWhere( [ 'tqi_state' => $states ] );
 		$this->addAssessmentFilter( $query, $assessment );
 		if ( $followup !== FollowUpFilter::ALL ) {
 			$effects = $query->newSubquery()->select( '1' )->from( 'tqa_action' )
@@ -347,7 +350,7 @@ final readonly class ReviewQueue {
 			return null;
 		}
 		$page = $this->pages->getPageById( (int)$row->tqi_page, IDBAccessObject::READ_LATEST );
-		if ( !$page ) {
+		if ( !$page || !$viewer->authorizeRead( 'read', $page ) ) {
 			return null;
 		}
 		$original = $this->revisions->getRevisionById(
@@ -426,17 +429,12 @@ final readonly class ReviewQueue {
 	}
 
 	private function project( ReviewDetail $detail ): ?TranslatorFinding {
-		if ( $detail->screening->verdict === Verdict::SOURCE || $detail->confirmation?->verdict === Verdict::SOURCE ) {
+		$verdict = $detail->screening->verdict;
+		$reason = $detail->screening->reason;
+		if ( $verdict === Verdict::SOURCE || $verdict === Verdict::OK || $reason === null || trim( $reason ) === '' ) {
 			return null;
 		}
-		$stage = $detail->confirmation && $detail->confirmation->verdict !== Verdict::OK
-			? $detail->confirmation : $detail->screening;
-		if ( $stage->verdict === Verdict::OK || $stage->verdict === Verdict::SOURCE ||
-			$stage->reason === null || trim( $stage->reason ) === ''
-		) {
-			return null;
-		}
-		return new TranslatorFinding( $stage->verdict, $stage->reason );
+		return new TranslatorFinding( $verdict, $reason );
 	}
 
 	private function actorId( Authority $viewer, IReadableDatabase $db ): ?int {
@@ -527,8 +525,8 @@ final readonly class ReviewQueue {
 		?int $actor = null, ?PreparedContext $originalContext = null
 	): array {
 		$query = $db->newSelectQueryBuilder()->select( [
-			'tqm_item', 'tqm_stage', 'tqm_fingerprint', 'tqr_stage', 'tqr_id', 'tqr_scan',
-			'tqr_state', 'tqr_restricted', 'tqd_verdict', 'tqd_reason_purged',
+			'tqm_item', 'tqm_stage', 'tqm_fingerprint', 'tqr_stage', 'tqr_scan',
+			'tqr_state', 'tqd_verdict', 'tqd_reason_purged',
 		] )->from( 'tqa_member' )->join( 'tqa_request', null, 'tqr_id = tqm_request' )
 			->leftJoin( 'tqa_decision', null, 'tqd_member = tqm_id' )
 			->where( [ 'tqm_item' => array_column( $rows, 'tqi_id' ) ] );
@@ -542,35 +540,33 @@ final readonly class ReviewQueue {
 		}
 		$members = $query->caller( __METHOD__ )->fetchResultSet();
 		$byItem = [];
-		$requests = [];
 		foreach ( $members as $member ) {
 			$byItem[$member->tqm_item][] = $member;
-			$requests[$member->tqr_id] = true;
 		}
-		if ( !$requests ) {
+		if ( !$byItem ) {
 			return [];
 		}
-		$dependencies = $this->visibleDependencies( $db, $viewer, array_keys( $requests ) );
 		$items = [];
 		foreach ( $rows as $row ) {
 			$stages = $byItem[$row->tqi_id] ?? [];
-			$verdicts = [];
+			$screeningMember = null;
+			$screening = null;
 			$humanReview = null;
 			foreach ( $stages as $member ) {
-				$humanReview ??= HumanReviewVerdict::tryFrom( $member->tqh_verdict ?? '' );
-				$verdict = Verdict::tryFrom( $member->tqd_verdict ?? '' );
-				if ( !$verdict || $member->tqr_state !== 'valid' || $member->tqr_restricted !== null ||
-					$member->tqd_reason_purged !== null || $member->tqr_scan !== $row->tqi_scan ||
-					$member->tqm_stage !== $member->tqr_stage || isset( $verdicts[$member->tqm_stage] ) ||
-					empty( $dependencies[$member->tqr_id] )
+				if ( $member->tqm_stage !== Stage::SCREENING->value ) {
+					continue;
+				}
+				$screening = Verdict::tryFrom( $member->tqd_verdict ?? '' );
+				if ( !$screening || $screeningMember !== null || $member->tqr_state !== 'valid' ||
+					$member->tqd_reason_purged !== null ||
+					$member->tqr_scan !== $row->tqi_scan || $member->tqm_stage !== $member->tqr_stage
 				) {
 					continue 2;
 				}
-				$verdicts[$member->tqm_stage] = $verdict;
+				$screeningMember = $member;
+				$humanReview = HumanReviewVerdict::tryFrom( $member->tqh_verdict ?? '' );
 			}
-			$screening = $verdicts[Stage::SCREENING->value] ?? null;
-			$confirmation = $verdicts[Stage::CONFIRMATION->value] ?? null;
-			if ( !$screening || ( $row->tqi_state === DecisionDisposition::CANDIDATE->value && !$confirmation ) ) {
+			if ( !$screening || $screeningMember === null ) {
 				continue;
 			}
 			$candidate = ScanStore::candidateFromRow( $row );
@@ -584,17 +580,25 @@ final readonly class ReviewQueue {
 			) {
 				continue;
 			}
-			foreach ( $stages as $member ) {
-				$pages = $dependencies[$member->tqr_id];
-				if ( $current->input->fingerprint() !== $member->tqm_fingerprint ||
-					array_diff( $current->revisionIds, array_keys( $pages ) )
-				) {
-					continue 2;
-				}
+			$revision = $this->revisions->getRevisionById( $candidate->edit->revisionId, IDBAccessObject::READ_LATEST );
+			if ( !$revision || $revision->getPageId() !== $candidate->pageId ||
+				$revision->getVisibility() !== 0
+			) {
+				continue;
+			}
+			$dependencies = $current->revisionIds;
+			if ( $revision->getParentId() ) {
+				$dependencies[] = $revision->getParentId();
+			}
+			$pages = $this->visibleDependencies( $db, $viewer, $dependencies );
+			if ( count( $pages ) !== count( array_unique( $dependencies ) ) ||
+				$current->input->fingerprint() !== $screeningMember->tqm_fingerprint
+			) {
+				continue;
 			}
 			$item = new ReviewItem(
-				(int)$row->tqi_id, $dependencies[$stages[0]->tqr_id][$candidate->edit->revisionId],
-				$candidate, $screening, $confirmation
+				(int)$row->tqi_id, $pages[$candidate->edit->revisionId],
+				$candidate, $screening
 			);
 			if ( !$detail ) {
 				$items[] = $item;
@@ -603,30 +607,17 @@ final readonly class ReviewQueue {
 				}
 				continue;
 			}
-			if ( !$this->currentNeighbours( $db, $stages, $dependencies, $item->id ) ) {
-				continue;
-			}
-			$decisions = [];
-			foreach ( $stages as $member ) {
-				$severity = Severity::tryFrom( $member->tqd_severity ?? '' );
-				if ( !$severity || !is_string( $member->tqr_model ) ) {
-					continue 2;
-				}
-				$decisions[$member->tqm_stage] = new ReviewStage(
-					$member->tqr_model, $verdicts[$member->tqm_stage], $severity, $member->tqd_reason
-				);
-			}
-			$revision = $this->revisions->getRevisionById( $candidate->edit->revisionId, IDBAccessObject::READ_LATEST );
-			if ( !$revision || $revision->getPageId() !== $candidate->pageId || $revision->getVisibility() !== 0 ) {
+			$severity = Severity::tryFrom( $screeningMember->tqd_severity ?? '' );
+			if ( !$severity || !is_string( $screeningMember->tqr_model ) ) {
 				continue;
 			}
 			$items[] = new ReviewDetail(
-				$item, $current, $decisions[Stage::SCREENING->value],
-				$decisions[Stage::CONFIRMATION->value] ?? null,
+				$item, $current,
+				new ReviewStage( $screeningMember->tqr_model, $screening, $severity, $screeningMember->tqd_reason ),
 				$revision->getUser( RevisionRecord::FOR_PUBLIC ),
 				$revision->getParentId() ?: null,
 				$humanReview,
-				$stages[0]->tqh_timestamp ?? null
+				$screeningMember->tqh_timestamp ?? null
 			);
 		}
 
@@ -634,82 +625,32 @@ final readonly class ReviewQueue {
 	}
 
 	/**
-	 * The selected item was checked above. Rebuild the other inputs in both requests.
-	 * @param IReadableDatabase $db
-	 * @param list<\stdClass> $stages
-	 * @param array<int,array<int,PageIdentityValue>> $dependencies
-	 * @param int $selected
-	 */
-	private function currentNeighbours(
-		IReadableDatabase $db, array $stages, array $dependencies, int $selected
-	): bool {
-		$requestIds = array_column( $stages, 'tqr_id' );
-		$rows = $db->newSelectQueryBuilder()->select( [
-			'tqm_request', 'tqm_stage', 'tqm_fingerprint',
-			'tqi_id', 'tqi_page', 'tqi_translation_rev', 'tqi_source_rev', 'tqi_documentation_rev',
-			'tqi_edit_timestamp', 'tqi_group', 'tqi_source_lang', 'tqi_target_lang', 'tqi_scan',
-			'tqr_scan', 'tqr_stage',
-		] )->from( 'tqa_member' )->join( 'tqa_request', null, 'tqr_id = tqm_request' )
-			->leftJoin( 'tqa_item', null, 'tqi_id = tqm_item' )
-			->where( [ 'tqm_request' => $requestIds ] )->caller( __METHOD__ )->fetchResultSet();
-		$seen = [];
-		foreach ( $rows as $row ) {
-			if ( $row->tqi_id === null || $row->tqi_scan !== $row->tqr_scan ||
-				$row->tqm_stage !== $row->tqr_stage || empty( $dependencies[$row->tqm_request] )
-			) {
-				return false;
-			}
-			$seen[$row->tqm_request] = true;
-			if ( (int)$row->tqi_id === $selected ) {
-				continue;
-			}
-			$candidate = ScanStore::candidateFromRow( $row );
-			if ( $this->reader->recheck( $candidate ) instanceof Exclusion ) {
-				return false;
-			}
-			$current = $this->context->prepare( $candidate );
-			if ( !$current instanceof PreparedContext ||
-				$current->documentationRevisionId !== ( $row->tqi_documentation_rev === null
-					? null : (int)$row->tqi_documentation_rev ) ||
-				$current->input->fingerprint() !== $row->tqm_fingerprint ||
-				array_diff( $current->revisionIds, array_keys( $dependencies[$row->tqm_request] ) )
-			) {
-				return false;
-			}
-		}
-		return count( $seen ) === count( array_unique( $requestIds ) );
-	}
-
-	/**
-	 * Missing or hidden neighbours invalidate the whole request for this viewer.
+	 * Verify only the selected finding's current context and return its pages.
 	 * @param IReadableDatabase $db
 	 * @param Authority $viewer
-	 * @param list<int> $requests
-	 * @return array<int,array<int,PageIdentityValue>>
+	 * @param list<int> $revisionIds
+	 * @return array<int,PageIdentityValue>
 	 */
-	private function visibleDependencies( IReadableDatabase $db, Authority $viewer, array $requests ): array {
+	private function visibleDependencies( IReadableDatabase $db, Authority $viewer, array $revisionIds ): array {
 		$rows = $db->newSelectQueryBuilder()->select( [
-			'tqrr_request', 'tqrr_revision', 'rev_deleted', 'page_id', 'page_namespace', 'page_title',
-		] )->from( 'tqa_request_revision' )->leftJoin( 'revision', null, 'rev_id = tqrr_revision' )
-			->leftJoin( 'page', null, 'page_id = rev_page' )->where( [ 'tqrr_request' => $requests ] )
+			'rev_id', 'rev_deleted', 'page_id', 'page_namespace', 'page_title',
+		] )->from( 'revision' )->leftJoin( 'page', null, 'page_id = rev_page' )
+			->where( [ 'rev_id' => array_values( array_unique( $revisionIds ) ) ] )
 			->caller( __METHOD__ )->fetchResultSet();
 		$anonymous = $this->users->newAnonymous();
-		$blocked = [];
 		$pages = [];
 		foreach ( $rows as $row ) {
-			$id = (int)$row->tqrr_request;
+			$id = (int)$row->rev_id;
 			if ( !$row->page_id || (int)$row->rev_deleted !== 0 ) {
-				$blocked[$id] = true;
 				continue;
 			}
 			$page = PageIdentityValue::localIdentity( (int)$row->page_id, (int)$row->page_namespace, $row->page_title );
 			if ( !$anonymous->authorizeRead( 'read', $page ) || !$viewer->authorizeRead( 'read', $page ) ) {
-				$blocked[$id] = true;
 				continue;
 			}
-			$pages[$id][(int)$row->tqrr_revision] = $page;
+			$pages[$id] = $page;
 		}
-		return array_diff_key( $pages, $blocked );
+		return $pages;
 	}
 
 	/**
@@ -749,16 +690,13 @@ final readonly class ReviewQueue {
 			'awaiting-screening' => $awaiting,
 			'evaluated' => $evaluated,
 			'high-awaiting-confirmation' => $this->boundedCount(
-				$db, $scanId, [ DecisionDisposition::NEEDS_CONFIRMATION->value ]
+				$db, $scanId, [ DecisionDisposition::NEEDS_CONFIRMATION->value, DecisionDisposition::CANDIDATE->value ]
 			),
 			'low-severity' => $this->boundedCount(
 				$db, $scanId, [ DecisionDisposition::LOW_ISSUE->value ]
 			),
 			'source-issues' => $this->boundedCount(
 				$db, $scanId, [ DecisionDisposition::SOURCE_ISSUE->value ]
-			),
-			'confirmed-candidates' => $this->boundedCount(
-				$db, $scanId, [ DecisionDisposition::CANDIDATE->value ]
 			),
 		];
 		$result = [ 'mode' => $this->mode, 'status' => 'ready', 'counts' => $counts ];

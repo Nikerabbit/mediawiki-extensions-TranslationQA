@@ -265,7 +265,11 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 				->caller( __METHOD__ )->execute(),
 			'withdrawn' => $actions->withdraw( $id, 7, self::NOW + 3 ),
 		};
-		$this->assertNull( $find() );
+		if ( in_array( $change, [ 'neighbour', 'restricted' ], true ) ) {
+			$this->assertSame( Verdict::SYNTAX, $find()?->category );
+		} else {
+			$this->assertNull( $find() );
+		}
 	}
 
 	public function testEditorFollowUpReusesAssessmentAndRejectsStaleTabs(): void {
@@ -497,15 +501,14 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->record( Stage::SCREENING, [ 'sv' => 'source' ] );
 		$this->record( Stage::SCREENING, [ 'fr' => 'syntax' ], severity: 'low' );
 		$this->record( Stage::SCREENING, [ 'de' => 'syntax' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
 
 		$counts = $this->queue()->summary( $this->viewer() )['counts'];
 		$this->assertSame( 1, $counts['awaiting-screening']['count'] );
 		$this->assertSame( 5, $counts['evaluated']['count'] );
-		$this->assertSame( 1, $counts['high-awaiting-confirmation']['count'] );
+		$this->assertSame( 2, $counts['high-awaiting-confirmation']['count'] );
 		$this->assertSame( 1, $counts['low-severity']['count'] );
 		$this->assertSame( 1, $counts['source-issues']['count'] );
-		$this->assertSame( 1, $counts['confirmed-candidates']['count'] );
+		$this->assertArrayNotHasKey( 'confirmed-candidates', $counts );
 	}
 
 	public function testSummaryUsesConfiguredScanMode(): void {
@@ -553,15 +556,14 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertNull( $this->queue()->detail( $this->viewer(), array_key_first( $this->contexts['fi'] ) ) );
 	}
 
-	public function testRestrictedRequestStaysHiddenWithPublicPages(): void {
+	public function testLegacyRestrictionDoesNotHideSelectedFinding(): void {
 		$this->seed();
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
 		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_request' )
 			->set( [ 'tqr_restricted' => $this->getDb()->timestamp( self::NOW ) ] )
 			->where( [ 'tqr_stage' => 'screening' ] )->caller( __METHOD__ )->execute();
-		$this->assertSame( [], $this->queue()->page( $this->viewer() )['items'] );
-		$this->assertNull( $this->queue()->detail( $this->viewer(), array_key_first( $this->contexts['fi'] ) ) );
+		$this->assertCount( 1, $this->queue()->page( $this->viewer() )['items'] );
+		$this->assertNotNull( $this->queue()->detail( $this->viewer(), array_key_first( $this->contexts['fi'] ) ) );
 	}
 
 	public function testCurrentFindingsAndFilters(): void {
@@ -569,20 +571,17 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'source' ] );
 		$queue = $this->queue();
 		$viewer = $this->viewer();
-		$this->assertSame( [], $queue->page( $viewer )['items'] );
+		$this->assertCount( 1, $queue->page( $viewer )['items'] );
 		$pending = $queue->page( $viewer, DecisionDisposition::NEEDS_CONFIRMATION )['items'];
 		$this->assertCount( 1, $pending );
-		$this->assertNull( $pending[0]->confirmation );
 		$sources = $queue->page( $viewer, DecisionDisposition::SOURCE_ISSUE );
 		$this->assertSame( 'sv', $sources['items'][0]->candidate->language );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'meaning' ] );
 		$result = $queue->page( $viewer, language: 'fi', group: 'test' );
 		$this->assertNull( $result['next'] );
 		$this->assertCount( 1, $result['items'] );
 		$item = $result['items'][0];
 		$this->assertSame( 'Message/fi', $item->page->getDBkey() );
 		$this->assertSame( Verdict::SYNTAX, $item->screening );
-		$this->assertSame( Verdict::MEANING, $item->confirmation );
 		$this->assertStringNotContainsString( 'Private reason', json_encode( $result ) );
 		$author = $this->edits['fi']->getUser( RevisionRecord::FOR_PUBLIC )->getName();
 		$this->assertCount( 1, $queue->page(
@@ -595,10 +594,21 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$queue->page( $viewer, DecisionDisposition::ACCEPTED );
 	}
 
+	public function testLegacyCandidateUsesScreeningEvidence(): void {
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_item' )
+			->set( [ 'tqi_state' => DecisionDisposition::CANDIDATE->value ] )
+			->where( [ 'tqi_id' => $id ] )->caller( __METHOD__ )->execute();
+
+		$this->assertSame( [ $id ], array_column( $this->queue()->page( $this->viewer() )['items'], 'id' ) );
+		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
+	}
+
 	public function testHumanAssessmentDefaultFiltersAndReassessment(): void {
 		$this->seed();
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
 		$queue = $this->queue();
 		$viewer = $this->viewer();
 		$fi = array_key_first( $this->contexts['fi'] );
@@ -642,7 +652,6 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 	public function testHumanAssessmentRejectsStaleAndUnauthorizedFindings(): void {
 		$this->seed( [ 'fi' ] );
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
 		$id = array_key_first( $this->contexts['fi'] );
 		$denied = $this->createStub( Authority::class );
 		$denied->method( 'isAllowed' )->willReturn( false );
@@ -658,7 +667,6 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 	public function testHumanAssessmentValidatesDuration(): void {
 		$this->seed( [ 'fi' ] );
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
 		$id = array_key_first( $this->contexts['fi'] );
 		$this->expectException( InvalidArgumentException::class );
 		$this->queue()->assess( $this->viewer(), $id, HumanReviewVerdict::CORRECT, -1 );
@@ -669,7 +677,6 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->seed( $languages );
 		foreach ( $languages as $code ) {
 			$this->record( Stage::SCREENING, [ $code => 'syntax' ] );
-			$this->record( Stage::CONFIRMATION, [ $code => 'syntax' ] );
 		}
 		$queue = $this->queue();
 		$viewer = $this->viewer();
@@ -732,21 +739,20 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		)['items'] );
 	}
 
-	public function testNeighbourAccessAndSuppressionAcrossStages(): void {
+	public function testAccessAndSuppressionOnlyAffectSelectedFinding(): void {
 		$this->seed();
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'meaning' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
 		$queue = $this->queue();
-		$this->assertSame( [], $queue->page( $this->viewer( $this->edits['sv']->getPageId() ) )['items'] );
+		$this->assertCount( 1, $queue->page( $this->viewer( $this->edits['sv']->getPageId() ) )['items'] );
 		$id = array_key_first( $this->contexts['fi'] );
-		$this->assertNull( $queue->detail( $this->viewer( $this->edits['sv']->getPageId() ), $id ) );
-		$this->assertCount( 1, $queue->page( $this->viewer() )['items'] );
+		$this->assertNotNull( $queue->detail( $this->viewer( $this->edits['sv']->getPageId() ), $id ) );
+		$this->assertCount( 2, $queue->page( $this->viewer() )['items'] );
 		$this->assertNotNull( $queue->detail( $this->viewer(), $id ) );
 		$this->getDb()->newUpdateQueryBuilder()->update( 'revision' )
 			->set( [ 'rev_deleted' => RevisionRecord::DELETED_USER | RevisionRecord::DELETED_RESTRICTED ] )
 			->where( [ 'rev_id' => $this->edits['sv']->getId() ] )->caller( __METHOD__ )->execute();
-		$this->assertSame( [], $queue->page( $this->viewer() )['items'] );
-		$this->assertNull( $queue->detail( $this->viewer(), $id ) );
+		$this->assertCount( 1, $queue->page( $this->viewer() )['items'] );
+		$this->assertNotNull( $queue->detail( $this->viewer(), $id ) );
 	}
 
 	/** @dataProvider provideChangedPages */
@@ -766,17 +772,15 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		return [ [ 'en' ], [ 'fi' ], [ 'qqq' ] ];
 	}
 
-	public function testDeletedConfirmationNeighbour(): void {
+	public function testDeletedUnrelatedFindingDoesNotHideSelectedFinding(): void {
 		$this->seed();
-		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
-		$this->record( Stage::SCREENING, [ 'sv' => 'meaning' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax', 'sv' => 'meaning' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'meaning' ] );
 		$id = array_key_first( $this->contexts['fi'] );
 		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
-		$this->assertNull( $this->queue()->detail( $this->viewer( $this->edits['sv']->getPageId() ), $id ) );
+		$this->assertNotNull( $this->queue()->detail( $this->viewer( $this->edits['sv']->getPageId() ), $id ) );
 		$this->deletePage( 'Message/sv' );
-		$this->assertSame( [], $this->queue()->page( $this->viewer() )['items'] );
-		$this->assertNull( $this->queue()->detail( $this->viewer(), $id ) );
+		$this->assertCount( 1, $this->queue()->page( $this->viewer() )['items'] );
+		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
 	}
 
 	public function testPaginationSkipsStaleRowsWithoutLosingCursor(): void {
@@ -983,7 +987,6 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->record( Stage::SCREENING, [ 'sv' => 'source' ] );
 		$this->record( Stage::SCREENING, [ 'de' => 'omission' ], 'low' );
 		$this->record( Stage::SCREENING, [ 'fr' => 'language' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'meaning' ] );
 		$page = $this->specialPage();
 		$page->execute( null );
 		$this->assertStringContainsString( 'Message/fi', $page->getOutput()->getHTML() );
@@ -1006,21 +1009,17 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertStringContainsString( $author, $html );
 		$this->assertStringNotContainsString( 'Message/sv', $html );
 		$this->assertStringContainsString( 'Syntax', $html );
-		$this->assertStringContainsString( 'Meaning', $html );
-		$this->assertStringContainsString( 'Verdicts differ', $html );
 		$this->assertStringNotContainsString( 'Private reason', $html );
 		$this->assertStringNotContainsString( 'Synthetic fi', $html );
 
 		$page = $this->specialPage( [ 'state' => 'source-issue', 'language' => 'sv' ] );
 		$page->execute( null );
 		$this->assertStringContainsString( 'Message/sv', $page->getOutput()->getHTML() );
-		$this->assertStringContainsString( 'Confirmation has not run', $page->getOutput()->getHTML() );
 
 		foreach ( [ 'low-issue' => 'de', 'needs-confirmation' => 'fr' ] as $state => $code ) {
 			$page = $this->specialPage( [ 'state' => $state ] );
 			$page->execute( null );
 			$this->assertStringContainsString( "Message/$code", $page->getOutput()->getHTML() );
-			$this->assertStringContainsString( 'Confirmation has not run', $page->getOutput()->getHTML() );
 		}
 
 		$unsafe = '<script>alert("x")</script>';
@@ -1036,7 +1035,6 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->enableReviewer();
 		$this->seed( [ 'fi' ] );
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
 		foreach ( [
 			[ 'state' => 'accepted' ],
 			[ 'state' => [ 'candidate' ] ],
@@ -1065,7 +1063,6 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->enableReviewer();
 		$this->seed( [ 'fi', 'sv' ] );
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
 		$fi = array_key_first( $this->contexts['fi'] );
 		$this->assertTrue( $this->queue()->assess(
 			$this->viewer(), $fi, HumanReviewVerdict::CORRECT
@@ -1415,7 +1412,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$html = $page->getOutput()->getHTML();
 		foreach ( [
 			'Message/fi', 'Original', 'Synthetic fi', 'Synthetic documentation', 'Screening reason',
-			'Unverified', 'fixture', 'Syntax', 'High', 'AI reason',
+			'Not yet human-reviewed', 'fixture', 'Syntax', 'High', 'AI reason',
 			'Recent history', 'Back to results',
 			'state=needs-confirmation', 'language=fi', 'group=test', 'before=' . ( $id + 1 ),
 			'translator=', $author,
@@ -1441,23 +1438,6 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertLessThan( strpos( $html, 'Recent history' ), strpos( $html, 'Compare with previous revision' ) );
 		$this->assertSame( 1, preg_match( '/href="([^"]*)"[^>]*>Back to results<\/a>/', $html, $match ) );
 		$this->assertStringNotContainsString( 'item=', $match[1] );
-
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'meaning' ], reason: 'Confirmation reason' );
-		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_request' )
-			->set( [ 'tqr_model' => 'confirmation-model' ] )
-			->where( [ 'tqr_scan' => $this->scan, 'tqr_stage' => 'confirmation' ] )
-			->caller( __METHOD__ )->execute();
-		$page = $this->specialPage( [ 'item' => (string)$id ] );
-		$page->execute( null );
-		$html = $page->getOutput()->getHTML();
-		foreach ( [
-			'Screening reason', 'Confirmation reason', 'Syntax', 'Meaning', 'Verdicts differ',
-			'fixture', 'confirmation-model',
-		] as $expected ) {
-			$this->assertStringContainsString( $expected, $html );
-		}
-		$this->assertStringNotContainsString( 'Unverified', $html );
-		$this->assertStringContainsString( '<h2>Confirmation</h2>', $html );
 	}
 
 	public function testDetailEscapesInputAndHandlesMissingDocumentationAndReason(): void {
@@ -1478,7 +1458,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$text = html_entity_decode( strip_tags( $html ) );
 		foreach ( [
 			"Source <script>\n  second line", 'Translation <img src=x>',
-			'unsafe<script>', '<model>', 'Explanation unavailable', 'Unverified',
+			'unsafe<script>', '<model>', 'Explanation unavailable', 'Not yet human-reviewed',
 		] as $expected ) {
 			$this->assertStringContainsString( $expected, $text );
 		}
@@ -1501,7 +1481,6 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->enableReviewer();
 		$this->seed( [ 'fi' ] );
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
 		$id = array_key_first( $this->contexts['fi'] );
 		foreach ( [
 			[ 'item' => '' ], [ 'item' => [ (string)$id ] ], [ 'item' => '0' ],
@@ -1545,61 +1524,27 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertStringNotContainsString( '<table', $page->getOutput()->getHTML() );
 	}
 
-	/** @dataProvider provideNeighbourStages */
-	public function testDetailRejectsChangedNeighbourInEitherRequest( bool $confirmationNeighbour ): void {
+	public function testDetailIgnoresChangedUnrelatedFinding(): void {
 		$this->seed();
-		if ( $confirmationNeighbour ) {
-			$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
-			$this->record( Stage::SCREENING, [ 'sv' => 'syntax' ] );
-		} else {
-			$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
-		}
-		$this->record( Stage::CONFIRMATION, $confirmationNeighbour
-			? [ 'fi' => 'meaning', 'sv' => 'syntax' ] : [ 'fi' => 'meaning' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
 		$id = array_key_first( $this->contexts['fi'] );
 		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
 		$this->editPage( 'Message/sv', 'Updated neighbour' );
-		$this->assertNull( $this->queue()->detail( $this->viewer(), $id ) );
+		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
 	}
 
-	public static function provideNeighbourStages(): array {
-		return [ 'screening' => [ false ], 'confirmation' => [ true ] ];
-	}
-
-	/** @dataProvider provideNeighbourStages */
-	public function testDetailRejectsChangedNeighbourFingerprint( bool $confirmationNeighbour ): void {
+	public function testDetailIgnoresChangedUnrelatedFingerprint(): void {
 		$this->seed();
-		if ( $confirmationNeighbour ) {
-			$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
-			$this->record( Stage::SCREENING, [ 'sv' => 'syntax' ] );
-		} else {
-			$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
-		}
-		$this->record( Stage::CONFIRMATION, $confirmationNeighbour
-			? [ 'fi' => 'syntax', 'sv' => 'syntax' ] : [ 'fi' => 'syntax' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'syntax' ] );
 		$id = array_key_first( $this->contexts['fi'] );
 		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
 		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_member' )
 			->set( [ 'tqm_fingerprint' => 'v1:changed' ] )
 			->where( [
 				'tqm_item' => array_key_first( $this->contexts['sv'] ),
-				'tqm_stage' => $confirmationNeighbour ? 'confirmation' : 'screening',
+				'tqm_stage' => 'screening',
 			] )->caller( __METHOD__ )->execute();
-		$this->assertNull( $this->queue()->detail( $this->viewer(), $id ) );
-	}
-
-	/** @dataProvider provideNeighbourStages */
-	public function testDetailChecksSelectedFingerprintInBothStages( bool $confirmation ): void {
-		$this->seed( [ 'fi' ] );
-		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'meaning' ] );
-		$id = array_key_first( $this->contexts['fi'] );
 		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
-		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_member' )
-			->set( [ 'tqm_fingerprint' => 'v1:changed' ] )
-			->where( [ 'tqm_item' => $id, 'tqm_stage' => $confirmation ? 'confirmation' : 'screening' ] )
-			->caller( __METHOD__ )->execute();
-		$this->assertNull( $this->queue()->detail( $this->viewer(), $id ) );
 	}
 
 	public function testDetailUsesExpandedDocumentationAndChecksItsDependencies(): void {
@@ -1654,7 +1599,6 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->enableReviewer();
 		$this->seed( [ 'fi' ] );
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
-		$this->record( Stage::CONFIRMATION, [ 'fi' => 'syntax' ] );
 		$id = array_key_first( $this->contexts['fi'] );
 		$this->editPage( 'Message/en', 'Changed source' );
 		$page = $this->specialPage( [ 'item' => (string)$id ] );

@@ -38,7 +38,6 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 	private RequestStore $store;
 	private RevisionDiscovery $reader;
 	private ContextBuilder $builder;
-	private array $restricted = [];
 	private array $excluded = [];
 	private array $text = [];
 	private array $docs = [];
@@ -55,9 +54,6 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 			}
 			return new ScanPage( $window, $rows, [], true );
 		} );
-		$reader->method( 'nonPublicRevisions' )->willReturnCallback(
-			fn ( array $ids ) => array_values( array_intersect( $ids, $this->restricted ) )
-		);
 		$reader->method( 'recheck' )->willReturnCallback(
 			fn ( Candidate $candidate ) => $this->excluded[$candidate->pageId] ?? true
 		);
@@ -80,12 +76,7 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 	}
 
 	private function fixture( ModelRequest $request ): ModelResponse {
-		$name = $request->itemCount() === 2 ? 'screening' : 'confirmation';
-		$json = file_get_contents( dirname( __DIR__ ) . "/fixtures/Evaluation/$name.json" );
-		if ( $name === 'confirmation' ) {
-			$this->assertStringNotContainsString( 'qa-neighbor', $request->body );
-			$json = str_replace( '"syntax"', '"meaning"', $json );
-		}
+		$json = file_get_contents( dirname( __DIR__ ) . '/fixtures/Evaluation/screening.json' );
 		$provider = new FakeModelProvider( [ $request->requestId => $json ] );
 		return $provider->evaluate( [ $request ] )[$request->requestId];
 	}
@@ -321,11 +312,10 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 			$replies[$i] = (object)[ 'id' => $reply->id, 'status' => 'provider-failure' ];
 		}
 		$this->docs[1] = 'Changed documentation';
-		$this->restricted = [ 43 ];
 		$answer = (object)[ 'state' => 'failed', 'batch' => 'batch_123', 'replies' => $replies ];
 		$this->assertSame( 'processed', $tick() );
-		$this->assertSame( [ 'stale', 'awaiting' ], $this->values( 'tqa_request', 'tqr_state', 'tqr_id' ) );
-		$this->assertSame( [ 'superseded', 'superseded', 'restricted', 'restricted' ],
+		$this->assertSame( [ 'stale', 'provider-failure' ], $this->values( 'tqa_request', 'tqr_state', 'tqr_id' ) );
+		$this->assertSame( [ 'superseded', 'superseded', 'failed', 'failed' ],
 			$this->values( 'tqa_item', 'tqi_state' ) );
 		$this->assertSame( [], $this->values( 'tqa_decision', 'tqd_verdict', 'tqd_member' ) );
 		$answer = (object)[ 'state' => 'deleted', 'batch' => 'batch_123' ];
@@ -367,13 +357,13 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 		$third = $this->send( $scheduler );
 		$this->docs[3] = 'Changed documentation';
 		$this->assertSame( 'stale', $scheduler->importScreening( $this->scan, self::NOW, $second ) );
-		$this->restricted = [ 45 ];
-		$this->assertSame( 'ignored', $scheduler->importScreening( $this->scan, self::NOW, $third ) );
+		$this->assertSame( 'valid', $scheduler->importScreening( $this->scan, self::NOW, $third ) );
 		$invalid = str_replace( '"id":2', '"id":1', $first );
 		$this->assertSame( 'malformed', $scheduler->importScreening( $this->scan, self::NOW, $invalid ) );
 		$this->assertSame( 'ignored', $scheduler->importScreening( $this->scan, self::NOW, $first ) );
-		$this->assertSame( [], $this->values( 'tqa_decision', 'tqd_reason', 'tqd_member' ) );
-		$this->assertSame( [ 'failed', 'failed', 'superseded', 'superseded', 'restricted', 'restricted' ],
+		$this->assertSame( [ 'ok', 'syntax' ], $this->values( 'tqa_decision', 'tqd_verdict', 'tqd_member' ) );
+		$this->assertSame(
+			[ 'failed', 'failed', 'superseded', 'superseded', 'accepted', 'needs-confirmation' ],
 			$this->values( 'tqa_item', 'tqi_state' ) );
 	}
 
@@ -396,28 +386,6 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( [], $this->values( 'tqa_decision', 'tqd_reason', 'tqd_member' ) );
 	}
 
-	public function testIndependentConfirmationAndSelectivePurge(): void {
-		$scheduler = $this->queue( 4 );
-		$this->assertSame( 4, $scheduler->group(
-			$this->scan, Stage::SCREENING, self::NOW, 2, 4, $this->fixture( ... )
-		)['grouped'] );
-		$this->restricted = [ 41 ];
-		$this->assertSame( 1, $scheduler->group(
-			$this->scan, Stage::CONFIRMATION, self::NOW + 1, 1, 4, $this->fixture( ... )
-		)['grouped'] );
-		$this->assertSame( [ 'restricted', 'restricted', 'accepted', 'candidate' ],
-			$this->values( 'tqa_item', 'tqi_state' ) );
-		$this->assertSame( 'category-disagreement', $this->values( 'tqa_item', 'tqi_state_reason' )[3] );
-		$this->assertSame( [
-			null, null, '', 'The closing </em> tag is unmatched near <qa-neighbor>.',
-			'The closing </em> tag is unmatched.',
-		], $this->values( 'tqa_decision', 'tqd_reason', 'tqd_member' ) );
-		$this->assertSame( 0, $scheduler->group(
-			$this->scan, Stage::CONFIRMATION, self::NOW + 32 * 86400, 1, 4, $this->fixture( ... )
-		)['grouped'] );
-		$this->assertCount( 5, $this->values( 'tqa_decision', 'tqd_reason', 'tqd_member' ) );
-	}
-
 	public function testStaleInputAndTransientFailure(): void {
 		$scheduler = $this->queue( 2 );
 		$this->excluded[1] = new Exclusion( ExclusionType::UNAVAILABLE, 'read-failed' );
@@ -428,9 +396,9 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( [ null, null ], $this->values( 'tqa_item', 'tqi_state_reason' ) );
 		$this->text[1] = 'Updated';
 		$this->assertSame( 0, $scheduler->group(
-			$this->scan, Stage::CONFIRMATION, self::NOW + 300, 1, 4, $this->fixture( ... )
+			$this->scan, Stage::SCREENING, self::NOW + 300, 1, 4, $this->fixture( ... )
 		)['grouped'] );
-		$this->assertSame( [ 'superseded', 'accepted' ], $this->values( 'tqa_item', 'tqi_state' ) );
+		$this->assertSame( [ 'needs-confirmation', 'accepted' ], $this->values( 'tqa_item', 'tqi_state' ) );
 	}
 
 	public function testEditDuringReceiptAndMalformedResult(): void {
@@ -446,7 +414,7 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( [], $this->values( 'tqa_decision', 'tqd_reason', 'tqd_member' ) );
 	}
 
-	public function testOversizedReasonAndRestrictionDuringConfirmation(): void {
+	public function testOversizedReasonIsStoredWithoutASecondModelCall(): void {
 		$scheduler = $this->queue( 1 );
 		$scheduler->group( $this->scan, Stage::SCREENING, self::NOW, 1, 1, static function ( ModelRequest $request ) {
 			$json = json_encode( [ 'results' => [ [
@@ -456,11 +424,6 @@ class BatchSchedulerTest extends MediaWikiIntegrationTestCase {
 		} );
 		$this->assertSame( [ 'needs-confirmation' ], $this->values( 'tqa_item', 'tqi_state' ) );
 		$this->assertSame( [ null ], $this->values( 'tqa_decision', 'tqd_reason', 'tqd_member' ) );
-		$scheduler->group( $this->scan, Stage::CONFIRMATION, self::NOW, 1, 1, function ( ModelRequest $request ) {
-			$this->restricted = [ 41 ];
-			return $this->fixture( $request );
-		} );
-		$this->assertSame( [ 'restricted' ], $this->values( 'tqa_item', 'tqi_state' ) );
 		$this->assertSame( [ 'screening' ], $this->values( 'tqa_request', 'tqr_stage', 'tqr_id' ) );
 	}
 }

@@ -46,9 +46,9 @@ final readonly class ReviewNotificationService {
 		if ( !$actor->isRegistered() || !$author || !$author->isRegistered() || $author->equals( $actor ) ) {
 			return false;
 		}
-		$stage = $detail->confirmation && $detail->confirmation->verdict !== Verdict::OK
-			? $detail->confirmation : $detail->screening;
-		if ( $stage->verdict === Verdict::OK || $stage->verdict === Verdict::SOURCE || !$stage->reason ) {
+		if ( $detail->screening->verdict === Verdict::OK ||
+			$detail->screening->verdict === Verdict::SOURCE || !$detail->screening->reason
+		) {
 			return false;
 		}
 		$title = Title::newFromPageIdentity( $detail->item->page );
@@ -83,8 +83,6 @@ final readonly class ReviewNotificationService {
 		$db = $this->connections->getPrimaryDatabase();
 		$actorId = $this->actors->acquireActorId( $actor, $db );
 		$handle = new MessageHandle( Title::newFromPageIdentity( $current->item->page ) );
-		$stage = $current->confirmation && $current->confirmation->verdict !== Verdict::OK
-			? $current->confirmation : $current->screening;
 		$notification = new WikiNotification(
 			self::NOTIFICATION_TYPE,
 			$current->item->page,
@@ -95,7 +93,7 @@ final readonly class ReviewNotificationService {
 				'group' => $current->item->candidate->groupId,
 				'language' => $current->item->candidate->language,
 				'message' => $handle->getInternalKey(),
-				'category' => $stage->verdict->value,
+				'category' => $current->screening->verdict->value,
 			]
 		);
 		if ( !$this->actions->claim(

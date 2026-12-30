@@ -16,7 +16,7 @@ final readonly class ScanReport {
 
 	/** Counts for the worker without scanning the full request history. */
 	public function queueCounts( int $id, int $now ): array {
-		$counts = [ 'ready' => 0, 'superseded' => 0, 'needs-confirmation' => 0 ];
+		$counts = [ 'ready' => 0, 'superseded' => 0 ];
 		$rows = $this->db->newSelectQueryBuilder()->select( [ 'tqi_state', 'n' => 'COUNT(*)' ] )
 			->from( 'tqa_item' )->where( [ 'tqi_scan' => $id, 'tqi_state' => array_keys( $counts ) ] )
 			->groupBy( 'tqi_state' )->caller( __METHOD__ )->fetchResultSet();
@@ -30,7 +30,7 @@ final readonly class ScanReport {
 		return [
 			'ready' => $counts['ready'] - $deferred,
 			'deferred' => $deferred,
-			'pending' => $counts['ready'] + $counts['needs-confirmation'],
+			'pending' => $counts['ready'],
 			'superseded' => $counts['superseded'],
 		];
 	}
@@ -114,24 +114,22 @@ final readonly class ScanReport {
 		$db = $this->db;
 		$batch = $db->newSelectQueryBuilder()->select( [
 			'batches' => 'COUNT(DISTINCT tqr_batch)', 'requests' => 'COUNT(tqr_batch)',
-		] )->from( 'tqa_request' )->where( [ 'tqr_scan' => $id ] )
+		] )->from( 'tqa_request' )->where( [ 'tqr_scan' => $id, 'tqr_stage' => Stage::SCREENING->value ] )
 			->caller( __METHOD__ )->fetchRow();
 		$hasBatch = (int)$batch->batches === 1;
-		$stages = [];
-		foreach ( Stage::cases() as $stage ) {
-			$stages[$stage->value] = $this->operationalStage( $id, $stage, $now, $hasBatch );
-		}
 		return [
 			'currentBatch' => $hasBatch ? [
 				'requests' => (int)$batch->requests, 'capacity' => self::PROVIDER_BATCH_CAPACITY,
 			] : null,
-			'stages' => $stages,
+			'stages' => [
+				Stage::SCREENING->value => $this->operationalStage( $id, Stage::SCREENING, $now, $hasBatch ),
+			],
 		];
 	}
 
 	private function operationalStage( int $id, Stage $stage, int $now, bool $hasBatch ): array {
 		$db = $this->db;
-		$state = $stage === Stage::SCREENING ? 'ready' : 'needs-confirmation';
+		$state = 'ready';
 		$due = $db->newSelectQueryBuilder()->select( [ 'n' => 'COUNT(*)', 'oldest' => 'MIN(tqi_due)' ] )
 			->from( 'tqa_item' )->where( [
 				'tqi_scan' => $id, 'tqi_state' => $state,

@@ -77,14 +77,15 @@ class ScanReportTest extends MediaWikiIntegrationTestCase {
 		$this->request( $scan, 'screening', 'grouped', [ null ], false );
 		$this->request( $scan, 'screening', 'valid', [ 5, null ], true );
 		$this->request( $scan, 'screening', 'valid', [ -1 ], true );
-		$this->request( $scan, 'confirmation', 'valid', [ 20 ], true );
 
 		$report = new ScanReport( $db );
 		$result = $report->read( self::NOW, 2, false, true );
 		$operational = $result['operational'];
 		$this->assertSame( [ 'requests' => 3, 'capacity' => 50 ], $operational['currentBatch'] );
 		$screening = $operational['stages']['screening'];
+		$this->assertArrayNotHasKey( 'confirmation', $operational['stages'] );
 		$this->assertSame( 2, $screening['pending'] );
+		$this->assertSame( 2, $report->queueCounts( $scan, self::NOW )['pending'] );
 		$this->assertSame( 1, $screening['due'] );
 		$this->assertSame( 1, $screening['deferred'] );
 		$this->assertSame( 100, $screening['oldestDueSeconds'] );
@@ -101,34 +102,10 @@ class ScanReportTest extends MediaWikiIntegrationTestCase {
 			[ 'samples' => 2, 'mean' => 60.0, 'max' => 90, 'limit' => 500 ],
 			$screening['localObservedElapsedSeconds']
 		);
-		$confirmation = $operational['stages']['confirmation'];
-		$this->assertSame( 2, $confirmation['pending'] );
-		$this->assertSame( 1, $confirmation['due'] );
-		$this->assertSame( 1, $confirmation['deferred'] );
-		$this->assertSame( 0, $confirmation['oldestDueSeconds'] );
-		$this->assertSame( 0, $confirmation['currentBatchRequests'] );
-		$this->assertSame(
-			[ 'samples' => 1, 'mean' => 20.0, 'max' => 20, 'limit' => 500 ],
-			$confirmation['localObservedElapsedSeconds']
-		);
 		$json = json_encode( $result, JSON_THROW_ON_ERROR );
 		foreach ( [ 'private', 'secret', 'correlation', 'revision', 'reason', 'payload' ] as $word ) {
 			$this->assertStringNotContainsString( $word, $json );
 		}
-
-		$db->newUpdateQueryBuilder()->update( 'tqa_request' )->set( [ 'tqr_batch' => 'batch_other' ] )
-			->where( [ 'tqr_scan' => $scan, 'tqr_stage' => 'confirmation' ] )
-			->caller( __METHOD__ )->execute();
-		$ambiguous = $report->read( self::NOW, 2, false, true )['operational'];
-		$this->assertNull( $ambiguous['currentBatch'] );
-		$this->assertNull( $ambiguous['stages']['screening']['currentBatchRequests'] );
-		$db->newUpdateQueryBuilder()->update( 'tqa_request' )->set( [ 'tqr_batch' => null ] )
-			->where( [ 'tqr_scan' => $scan ] )->caller( __METHOD__ )->execute();
-		$after = $report->read( self::NOW, 2, false, true )['operational'];
-		$this->assertNull( $after['currentBatch'] );
-		$this->assertNull( $after['stages']['screening']['currentBatchRequests'] );
-		$this->assertSame( $screening['localObservedElapsedSeconds'],
-			$after['stages']['screening']['localObservedElapsedSeconds'] );
 	}
 
 	public function testEmptyRequestsAndUnknownOutcomes(): void {

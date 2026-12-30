@@ -13,7 +13,6 @@ final readonly class ReviewItem {
 		public PageIdentity $page,
 		public Candidate $candidate,
 		public Verdict $screening,
-		public ?Verdict $confirmation,
 	) {
 	}
 }

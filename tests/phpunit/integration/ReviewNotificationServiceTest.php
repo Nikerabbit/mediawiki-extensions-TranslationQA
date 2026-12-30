@@ -97,10 +97,10 @@ class ReviewNotificationServiceTest extends MediaWikiIntegrationTestCase {
 	private function detail( ?UserIdentity $author, ?PageIdentityValue $page = null ): ReviewDetail {
 		$page ??= PageIdentityValue::localIdentity( 1, NS_MAIN, 'Synthetic/fi' );
 		$candidate = new Candidate( $page->getId(), 11, 12, 1767225600, 'synthetic', 'en', 'fi' );
-		$item = new ReviewItem( 7, $page, $candidate, Verdict::SYNTAX, null );
+		$item = new ReviewItem( 7, $page, $candidate, Verdict::SYNTAX );
 		$context = new PreparedContext( $candidate, new ModelInput( 'en', 'fi', 'Source', 'Translation' ) );
 		$stage = new ReviewStage( 'synthetic/model', Verdict::SYNTAX, Severity::HIGH, 'Synthetic reason' );
-		return new ReviewDetail( $item, $context, $stage, null, $author, null, null );
+		return new ReviewDetail( $item, $context, $stage, $author, null, null );
 	}
 
 	private function user( int $id, string $name ): UserIdentity {

@@ -15,8 +15,9 @@ extension.
   fingerprints. Omit optional context when dependency visibility is unknown.
 - **Storage and scheduling** own atomic progress, idempotent admissions,
   worker locking, bounded batching and aggregate counts. Preserve request
-  membership and revision dependencies so restrictions can purge derived
-  explanations across the request.
+  membership and revision dependencies for transport validation, but do not
+  use a request-wide dependency list to gate a completed finding or purge
+  unrelated completed explanations.
 
 Keep credentials, private fixtures, source and translation text, raw model
 exchanges and explanations out of logs and aggregate reports. Store only
@@ -35,23 +36,26 @@ POST accepts a single `followup` and the reviewer's previously displayed
 assessments and preserves the timestamp, duration and back-translation flag
 when the verdict is unchanged. Existing assessment-only calls remain valid.
 
-Call `ReviewQueue::page()` with the current authority on each request. By default it
-lists confirmed candidates. Separate views cover screening findings
-awaiting confirmation, source issues and low-severity findings. Each row
-represents one translation revision. Filters match exact target language
-codes and group IDs. A page inspects at most ten items in descending
-admission order. Use the returned `next` cursor even on an empty page
-because visibility and freshness checks can hide every row in a slice.
+Call `ReviewQueue::page()` with the current authority on each request. By
+default it lists high-severity screening findings awaiting human review. The
+legacy `candidate` state and stored confirmation rows remain readable for old
+URLs and data, but confirmation is not scheduled or required. Separate views
+cover source issues and low-severity findings. Each row represents one
+translation revision. Filters match exact target language codes and group IDs.
+A page inspects at most ten items in descending admission order. Use the
+returned `next` cursor even on an empty page because visibility and freshness
+checks can hide every row in a slice.
 
-A disabled or unauthorized query returns null. A visible item requires
-current public and reviewer access to every original revision across both
-requests, including neighbouring inputs. The service rechecks eligibility,
-source and translation revisions, documentation and model input fingerprints.
-The list returns metadata and verdicts only. A direct `detail()` lookup checks
-the same access and freshness conditions and rechecks every neighbouring input
-in both requests before returning the validated context and stored decisions.
-A stale neighbour can therefore make a listed finding unavailable. Never share
-or cache results across viewers. Reading review pages does not change decisions.
+A disabled or unauthorized query returns null. A visible item requires current
+public and reviewer access to the selected translation, source, documentation,
+context dependencies and applicable parent revision. The service rechecks
+eligibility, source and translation revisions, documentation and the selected
+model input fingerprints. The list returns metadata and verdicts only. A
+direct `detail()` lookup checks the same access and freshness conditions before
+returning the validated context and stored screening decision. Editing, hiding
+or deleting another item in the same request does not make this finding
+unavailable. Never share or cache results across viewers. Reading review pages
+does not change decisions.
 
 ## Development checks
 

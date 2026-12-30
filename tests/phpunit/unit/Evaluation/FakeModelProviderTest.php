@@ -19,11 +19,10 @@ use MediaWikiUnitTestCase;
  */
 class FakeModelProviderTest extends MediaWikiUnitTestCase {
 
-	public function testIndependentSecondStageUsesOriginalInput(): void {
+	public function testScreeningUsesEachInputAndKeepsHighFindingsForHumanReview(): void {
 		$fixtures = dirname( __DIR__, 2 ) . '/fixtures/Evaluation';
 		$provider = new FakeModelProvider( [
 			'fixture-screening' => file_get_contents( "$fixtures/screening.json" ),
-			'fixture-confirmation' => file_get_contents( "$fixtures/confirmation.json" ),
 		] );
 		$highInput = new ModelInput( 'en', 'fi', '<em>Ready</em>', 'Valmis</em>' );
 		$okInput = new ModelInput( 'en', 'fi', 'Cancel <qa-neighbor>', 'Peruuta <qa-neighbor>' );
@@ -42,17 +41,6 @@ class FakeModelProviderTest extends MediaWikiUnitTestCase {
 			Decision::afterScreening( $highFinding->verdict, $highFinding->severity )->disposition
 		);
 		$this->assertStringContainsString( '<qa-neighbor>', $highFinding->reason );
-
-		$confirmationRequest = new ModelRequest( 'fixture-confirmation', [ $highInput ] );
-		$this->assertSame( [ [ 'id' => 1 ] + $screeningRequest->payload()[1] ], $confirmationRequest->payload() );
-		$confirmation = $provider->evaluate( [ $confirmationRequest ] )['fixture-confirmation'];
-		$this->assertSame( ResponseStatus::VALID, $confirmation->status );
-		$confirmedFinding = $confirmation->findings[1];
-		$decision = Decision::afterConfirmation(
-			$highFinding->verdict, $highFinding->severity, $confirmedFinding->verdict, $confirmedFinding->severity
-		);
-		$this->assertSame( DecisionDisposition::CANDIDATE, $decision->disposition );
-		$this->assertFalse( $decision->categoryDisagreement );
 	}
 
 	public function testOneFailureDoesNotDiscardOtherResponses(): void {

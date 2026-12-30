@@ -107,9 +107,6 @@ class OutdateServiceTest extends MediaWikiIntegrationTestCase {
 		$this->assertTrue( $store->record(
 			$this->scan, Stage::SCREENING, $this->contexts, self::NOW + 901, $response
 		) );
-		$this->assertTrue( $store->record(
-			$this->scan, Stage::CONFIRMATION, $this->contexts, self::NOW + 902, $response
-		) );
 	}
 
 	private function service(): OutdateService {

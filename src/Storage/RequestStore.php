@@ -7,12 +7,9 @@ use MediaWiki\Extension\TranslationQA\Domain\ExclusionType;
 use MediaWiki\Extension\TranslationQA\Domain\PreparedContext;
 use MediaWiki\Extension\TranslationQA\Domain\Stage;
 use MediaWiki\Extension\TranslationQA\Evaluation\Decision;
-use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
 use MediaWiki\Extension\TranslationQA\Evaluation\ModelRequest;
 use MediaWiki\Extension\TranslationQA\Evaluation\ModelResponse;
 use MediaWiki\Extension\TranslationQA\Evaluation\ResponseStatus;
-use MediaWiki\Extension\TranslationQA\Evaluation\Severity;
-use MediaWiki\Extension\TranslationQA\Evaluation\Verdict;
 use Wikimedia\Rdbms\IDatabase;
 
 /** Dry runs record groups only. */
@@ -25,23 +22,17 @@ final readonly class RequestStore {
 			->where( [ 'tqs_id' => $scan, 'tqs_mode' => $mode ] )->caller( __METHOD__ )->fetchField() !== false;
 	}
 
-	private static function pending( Stage $stage ): string {
-		return $stage === Stage::SCREENING ? 'ready' : DecisionDisposition::NEEDS_CONFIRMATION->value;
-	}
-
 	/** @return list<\stdClass> */
 	public function ready( int $scan, Stage $stage, int $now, int $limit ): array {
+		if ( $stage !== Stage::SCREENING ) {
+			return [];
+		}
 		$query = $this->db->newSelectQueryBuilder()->select( '*' )->from( 'tqa_item' )
 			->where( [
 				'tqi_scan' => $scan,
-				'tqi_state' => self::pending( $stage ),
+				'tqi_state' => 'ready',
 				$this->db->expr( 'tqi_due', '<=', $this->db->timestamp( $now ) ),
 			] )->orderBy( [ 'tqi_due', 'tqi_translation_rev' ] )->limit( $limit );
-		if ( $stage === Stage::CONFIRMATION ) {
-			$query->join( 'tqa_member', null, [
-				'tqm_item = tqi_id', 'tqm_stage' => Stage::SCREENING->value, 'tqm_attempt' => 1,
-			] );
-		}
 		return iterator_to_array( $query->caller( __METHOD__ )->fetchResultSet(), false );
 	}
 
@@ -54,47 +45,11 @@ final readonly class RequestStore {
 			$update['tqi_state'] = $why->type === ExclusionType::STALE ? 'superseded' : 'excluded';
 		}
 		$this->db->newUpdateQueryBuilder()->update( 'tqa_item' )->set( $update )
-			->where( [ 'tqi_id' => $id, 'tqi_state' => self::pending( $stage ) ] )->caller( __METHOD__ )->execute();
-	}
-
-	/** @return list<int> */
-	public function dependencies( int $request ): array {
-		return array_map( 'intval', $this->db->newSelectQueryBuilder()
-			->select( 'tqrr_revision' )->from( 'tqa_request_revision' )
-			->where( [ 'tqrr_request' => $request ] )->caller( __METHOD__ )->fetchFieldValues() );
-	}
-
-	/** @param list<int> $revisions */
-	public function restrict( array $revisions, int $now ): void {
-		if ( !$revisions ) {
-			return;
-		}
-		$this->db->doAtomicSection( __METHOD__, static function ( IDatabase $db, string $caller ) use (
-			$revisions, $now
-		) {
-			$requests = $db->newSelectQueryBuilder()->select( 'tqrr_request' )->distinct()
-				->from( 'tqa_request_revision' )->where( [ 'tqrr_revision' => $revisions ] )
-				->caller( $caller )->fetchFieldValues();
-			if ( !$requests ) {
-				return;
-			}
-			$time = $db->timestamp( $now );
-			$db->newUpdateQueryBuilder()->update( 'tqa_request' )->set( [ 'tqr_restricted' => $time ] )
-				->where( [ 'tqr_id' => $requests, 'tqr_restricted' => null ] )->caller( $caller )->execute();
-			$members = $db->newSelectQueryBuilder()->select( [ 'tqm_id', 'tqm_item' ] )->from( 'tqa_member' )
-				->where( [ 'tqm_request' => $requests ] )->caller( $caller )->fetchResultSet();
-			$rows = iterator_to_array( $members );
-			$db->newUpdateQueryBuilder()->update( 'tqa_decision' )
-				->set( [ 'tqd_reason' => null, 'tqd_reason_purged' => $time ] )
-				->where( [ 'tqd_member' => array_column( $rows, 'tqm_id' ), 'tqd_reason_purged' => null ] )
-				->caller( $caller )->execute();
-			$db->newUpdateQueryBuilder()->update( 'tqa_item' )->set( [ 'tqi_state' => 'restricted' ] )
-				->where( [ 'tqi_id' => array_column( $rows, 'tqm_item' ) ] )->caller( $caller )->execute();
-		}, IDatabase::ATOMIC_CANCELABLE );
+			->where( [ 'tqi_id' => $id, 'tqi_state' => 'ready' ] )->caller( __METHOD__ )->execute();
 	}
 
 	/**
-	 * Persist one complete prefix. A replay or a restriction invalidates the whole write.
+	 * Persist one complete screening prefix. A replay invalidates the whole write.
 	 * @param int $scan
 	 * @param Stage $stage
 	 * @param array<int,PreparedContext> $items Keyed by local item ID in request order
@@ -107,6 +62,9 @@ final readonly class RequestStore {
 		int $scan, Stage $stage, array $items, int $now, ?ModelResponse $response, ?string $correlation = null,
 		?string $model = null
 	): bool {
+		if ( $stage !== Stage::SCREENING ) {
+			return false;
+		}
 		$db = $this->db;
 		$time = $db->timestamp( $now );
 		return $db->doAtomicSection( __METHOD__, function ( IDatabase $db, string $caller ) use (
@@ -114,7 +72,7 @@ final readonly class RequestStore {
 		) {
 			$due = $db->newSelectQueryBuilder()->select( [ 'tqi_id', 'tqi_due' ] )->from( 'tqa_item' )
 				->where( [
-					'tqi_scan' => $scan, 'tqi_id' => array_keys( $items ), 'tqi_state' => self::pending( $stage ),
+					'tqi_scan' => $scan, 'tqi_id' => array_keys( $items ), 'tqi_state' => 'ready',
 				] )
 				->forUpdate()->caller( $caller )->fetchResultSet();
 			$due = array_column( iterator_to_array( $due ), 'tqi_due', 'tqi_id' );
@@ -151,7 +109,7 @@ final readonly class RequestStore {
 				}
 				$update = [ 'tqi_documentation_rev' => $context->documentationRevisionId, 'tqi_state_reason' => null ];
 				if ( $response ) {
-					$update = $this->outcome( $stage, $id, $member, $number, $response, $time ) + $update;
+					$update = $this->outcome( $member, $number, $response, $time ) + $update;
 				} else {
 					$update['tqi_state'] = $pending;
 					$update['tqi_state_reason'] = $code;
@@ -199,7 +157,7 @@ final readonly class RequestStore {
 			foreach ( $rows as $row ) {
 				$id = (int)$row->tqi_id;
 				$update = $response ? $this->outcome(
-					Stage::SCREENING, $id, (int)$row->tqm_id, (int)$row->tqm_number, $response, $time
+					(int)$row->tqm_id, (int)$row->tqm_number, $response, $time
 				) : [ 'tqi_state' => 'superseded', 'tqi_state_reason' => 'batch-changed' ];
 				$db->newUpdateQueryBuilder()->update( 'tqa_item' )->set( $update )
 					->where( [ 'tqi_id' => $id, 'tqi_state' => 'awaiting' ] )->caller( $caller )->execute();
@@ -211,9 +169,7 @@ final readonly class RequestStore {
 		}, IDatabase::ATOMIC_CANCELABLE );
 	}
 
-	private function outcome(
-		Stage $stage, int $id, int $member, int $number, ModelResponse $response, string $time
-	): array {
+	private function outcome( int $member, int $number, ModelResponse $response, string $time ): array {
 		$db = $this->db;
 		$update = [ 'tqi_state_reason' => null ];
 		if ( $response->status !== ResponseStatus::VALID ) {
@@ -221,33 +177,14 @@ final readonly class RequestStore {
 			$update['tqi_state_reason'] = $response->status->value;
 		} else {
 			$finding = $response->findings[$number];
-			$decision = $this->decide( $stage, $id, $finding->verdict, $finding->severity );
+			$decision = Decision::afterScreening( $finding->verdict, $finding->severity );
 			$db->newInsertQueryBuilder()->insertInto( 'tqa_decision' )->row( [
 				'tqd_member' => $member, 'tqd_verdict' => $finding->verdict->value,
 				'tqd_severity' => $finding->severity->value, 'tqd_reason' => $finding->reason,
 				'tqd_validation_codes' => '[]', 'tqd_decided' => $time,
 			] )->caller( __METHOD__ )->execute();
 			$update['tqi_state'] = $decision->disposition->value;
-			if ( $decision->categoryDisagreement ) {
-				$update['tqi_state_reason'] = 'category-disagreement';
-			}
-			if ( $decision->disposition === DecisionDisposition::NEEDS_CONFIRMATION ) {
-				$update['tqi_due'] = $time;
-			}
 		}
 		return $update;
-	}
-
-	private function decide( Stage $stage, int $id, Verdict $verdict, Severity $severity ): Decision {
-		if ( $stage === Stage::SCREENING ) {
-			return Decision::afterScreening( $verdict, $severity );
-		}
-		$first = $this->db->newSelectQueryBuilder()->select( [ 'tqd_verdict', 'tqd_severity' ] )
-			->from( 'tqa_member' )->join( 'tqa_decision', null, 'tqd_member = tqm_id' )
-			->where( [ 'tqm_item' => $id, 'tqm_stage' => Stage::SCREENING->value, 'tqm_attempt' => 1 ] )
-			->caller( __METHOD__ )->fetchRow();
-		return Decision::afterConfirmation(
-			Verdict::from( $first->tqd_verdict ), Severity::from( $first->tqd_severity ), $verdict, $severity
-		);
 	}
 }

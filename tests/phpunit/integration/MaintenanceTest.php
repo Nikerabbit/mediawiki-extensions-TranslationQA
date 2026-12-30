@@ -111,7 +111,6 @@ class MaintenanceTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( 3, $report['admitted'] );
 		$this->assertSame( 1, $report['stages']['screening']['requests'] );
 		$this->assertSame( [ 'included' => 2, 'missing' => 0 ], $report['documentation'] );
-		$this->assertSame( 0, $report['stages']['confirmation']['requests'] );
 		$this->assertSame( 2, $report['batchSize'] );
 		$this->assertArrayNotHasKey( 'projection', $report );
 		$this->assertStatusOK( $this->editPage( 'Template:Hint', 'Keep {{{value}}}' ) );

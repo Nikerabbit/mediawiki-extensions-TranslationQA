@@ -222,23 +222,6 @@ class TranslationReaderTest extends MediaWikiIntegrationTestCase {
 			array_map( static fn ( $item ) => $item->edit->revisionId, $page->candidates ) );
 	}
 
-	public function testHistoricalVisibilityIncludesSuppressionAndDeletion(): void {
-		$first = $this->save( 'Message/en', 'First source', self::TIME - 1 );
-		$second = $this->save( 'Message/en', 'Second source' );
-		$neighbor = $this->save( 'Other/en', 'Neighbor' );
-		$reader = $this->reader();
-		$dependencies = [ $first->getId(), $second->getId(), $neighbor->getId() ];
-		$this->assertSame( [], $reader->nonPublicRevisions( $dependencies ) );
-		$this->getDb()->newUpdateQueryBuilder()
-			->update( 'revision' )
-			->set( [ 'rev_deleted' => RevisionRecord::DELETED_USER | RevisionRecord::DELETED_RESTRICTED ] )
-			->where( [ 'rev_id' => $first->getId() ] )
-			->caller( __METHOD__ )
-			->execute();
-		$this->deletePage( 'Other/en' );
-		$this->assertSame( [ $first->getId(), $neighbor->getId() ], $reader->nonPublicRevisions( $dependencies ) );
-	}
-
 	public function testAnonymousReadRestrictionBlocksCurrentAndHistoricalInputs(): void {
 		$source = $this->save( 'Message/en', 'Original', self::TIME - 1 );
 		$translation = $this->save( 'Message/fi', 'Translation' );
@@ -247,8 +230,6 @@ class TranslationReaderTest extends MediaWikiIntegrationTestCase {
 		$candidate = $reader->scan( $this->window() )->candidates[0];
 		$this->overrideConfigValue( MainConfigNames::GroupPermissions, [ '*' => [ 'read' => false ] ] );
 		$this->assertSame( 'translation-restricted', $reader->recheck( $candidate )->reason );
-		$this->assertSame( [ $source->getId(), $translation->getId() ],
-			$reader->nonPublicRevisions( [ $source->getId(), $translation->getId() ] ) );
 	}
 
 	public function testIndividualReadFailureDoesNotBlockNextRevision(): void {
@@ -276,14 +257,6 @@ class TranslationReaderTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( [ 'read-failed' => 1 ], $page->excluded );
 		$this->assertSame( $second->getId(), $page->candidates[0]->edit->revisionId );
 		$this->assertTrue( $page->complete );
-	}
-
-	public function testUnknownHistoricalVisibilityIsRetryable(): void {
-		$lookup = $this->createStub( RevisionLookup::class );
-		$lookup->method( 'getRevisionById' )->willThrowException( new RevisionAccessException() );
-		$this->setService( 'RevisionLookup', $lookup );
-		$this->assertEquals( new Exclusion( ExclusionType::UNAVAILABLE, 'read-failed' ),
-			$this->reader()->nonPublicRevisions( [ 1 ] ) );
 	}
 
 	public function testScanRefusesExcessiveReplicaLag(): void {

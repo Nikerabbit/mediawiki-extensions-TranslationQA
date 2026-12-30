@@ -107,7 +107,7 @@ final class SpecialTranslationQA extends SpecialPage {
 		$params = $this->getRequest()->getValues(
 			'state', 'language', 'group', 'translator', 'before', 'assessment', 'followup'
 		);
-		$default = $this->queue->live ? DecisionDisposition::NEEDS_CONFIRMATION : DecisionDisposition::CANDIDATE;
+		$default = DecisionDisposition::NEEDS_CONFIRMATION;
 		$stateValue = $params['state'] ?? $default->value;
 		$language = $params['language'] ?? '';
 		$group = $params['group'] ?? '';
@@ -245,7 +245,6 @@ final class SpecialTranslationQA extends SpecialPage {
 			'high-awaiting-confirmation',
 			'low-severity',
 			'source-issues',
-			'confirmed-candidates',
 		] as $name ) {
 			$count = $counts[$name];
 			$value = $this->getLanguage()->formatNum( $count['count'] );
@@ -287,6 +286,9 @@ final class SpecialTranslationQA extends SpecialPage {
 	private function filterForm( array $filters ): string {
 		$options = '';
 		foreach ( ReviewQueue::STATES as $state ) {
+			if ( $state === DecisionDisposition::CANDIDATE && $filters['state'] !== $state ) {
+				continue;
+			}
 			$attributes = [ 'value' => $state->value ];
 			if ( $state === $filters['state'] ) {
 				$attributes['selected'] = 'selected';
@@ -358,7 +360,7 @@ final class SpecialTranslationQA extends SpecialPage {
 	 */
 	private function table( array $filters, array $items ): string {
 		$head = '';
-		foreach ( [ 'page', 'language', 'group', 'time', 'screening', 'confirmation', 'detail' ] as $column ) {
+		foreach ( [ 'page', 'language', 'group', 'time', 'screening', 'detail' ] as $column ) {
 			$head .= Html::element(
 				'th', [ 'scope' => 'col' ], $this->msg( 'translationqa-column-' . $column )->text()
 			);
@@ -379,16 +381,6 @@ final class SpecialTranslationQA extends SpecialPage {
 			foreach ( $values as $value ) {
 				$cells .= Html::rawElement( 'td', [], Html::element( 'bdi', [ 'dir' => 'auto' ], $value ) );
 			}
-			$confirmation = $item->confirmation === null
-				? $this->msg( 'translationqa-not-confirmed' )->text()
-				: $this->msg( 'translationqa-verdict-' . $item->confirmation->value )->text();
-			$confirmationHtml = Html::element( 'bdi', [ 'dir' => 'auto' ], $confirmation );
-			if ( $item->confirmation !== null && $item->confirmation !== $item->screening ) {
-				$confirmationHtml .= ' ' . Html::element(
-					'strong', [], $this->msg( 'translationqa-disagreement' )->text()
-				);
-			}
-			$cells .= Html::rawElement( 'td', [], $confirmationHtml );
 			$query = $this->filterQuery( $filters ) + [ 'item' => $item->id ];
 			$cells .= Html::rawElement( 'td', [], Html::element( 'a', [
 				'href' => $this->getPageTitle()->getLocalURL( $query ),
@@ -447,14 +439,7 @@ final class SpecialTranslationQA extends SpecialPage {
 				$this->msg( 'translationqa-link-edit' )->text() );
 		$html .= Html::rawElement( 'header', [ 'class' => 'mw-translationqa-detail-header' ], $header );
 		$fields = $detail->context->input->fields();
-		$html .= $this->stageSection( 'screening', $detail->screening, $detail->confirmation === null );
-		$confirmation = $detail->confirmation;
-		if ( $confirmation ) {
-			$html .= $this->stageSection(
-				'confirmation', $confirmation,
-				false, $detail->screening->verdict !== $confirmation->verdict
-			);
-		}
+		$html .= $this->stageSection( $detail->screening, $detail->humanReview === null );
 		$translation = $this->textSection( 'translationqa-translation', $fields['translation'], $fields['language'] );
 		if ( !$historical && strcasecmp( $fields['language'], 'en' ) !== 0 && trim( $fields['translation'] ) !== '' &&
 			$this->backTranslation->hasConfiguredMachineTranslation()
@@ -658,9 +643,7 @@ final class SpecialTranslationQA extends SpecialPage {
 		);
 	}
 
-	private function stageSection(
-		string $name, ReviewStage $stage, bool $unverified = false, bool $disagreement = false
-	): string {
+	private function stageSection( ReviewStage $stage, bool $unverified ): string {
 		$summary = [
 			$this->msg( 'translationqa-verdict-' . $stage->verdict->value )->escaped(),
 			$this->metadataItem(
@@ -671,19 +654,16 @@ final class SpecialTranslationQA extends SpecialPage {
 		if ( $unverified ) {
 			$summary[] = $this->msg( 'translationqa-unverified' )->escaped();
 		}
-		if ( $disagreement ) {
-			$summary[] = $this->msg( 'translationqa-disagreement' )->escaped();
-		}
 		$reason = $stage->reason !== null && $stage->reason !== ''
 			? Html::element( 'p', [ 'lang' => 'en', 'dir' => 'ltr' ], $stage->reason )
 			: Html::element( 'p', [], $this->msg( 'translationqa-explanation-unavailable' )->text() );
-		$heading = $name === 'confirmation' ? 'translationqa-stage-confirmation' : 'translationqa-ai-reason';
+		$heading = 'translationqa-ai-reason';
 		$content = Html::element( 'h2', [], $this->msg( $heading )->text() ) .
 			$reason .
 			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-decision-summary' ],
 				implode( ' · ', $summary ) );
 		return Html::rawElement( 'section', [
-			'class' => 'mw-translationqa-detail-decision mw-translationqa-detail-' . $name,
+			'class' => 'mw-translationqa-detail-decision mw-translationqa-detail-screening',
 		], $content );
 	}
 

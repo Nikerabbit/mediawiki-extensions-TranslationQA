@@ -122,23 +122,6 @@ final class TranslationReader implements RevisionDiscovery {
 		}
 	}
 
-	public function nonPublicRevisions( array $revisionIds ): array|Exclusion {
-		try {
-			$anonymous = $this->users->newAnonymous();
-			$restricted = [];
-			foreach ( array_unique( $revisionIds ) as $id ) {
-				$revision = $this->revisions->getRevisionById( $id, self::LATEST );
-				$page = $revision ? $this->pages->getPageById( $revision->getPageId(), self::LATEST ) : null;
-				if ( !$page || $revision->getVisibility() !== 0 || !$anonymous->authorizeRead( 'read', $page ) ) {
-					$restricted[] = $id;
-				}
-			}
-			return $restricted;
-		} catch ( RevisionAccessException ) {
-			return new Exclusion( ExclusionType::UNAVAILABLE, 'read-failed' );
-		}
-	}
-
 	private function check( int $pageId, Cursor $edit ): Candidate|Exclusion {
 		$page = $this->pages->getPageById( $pageId, self::LATEST );
 		if ( !$page ) {

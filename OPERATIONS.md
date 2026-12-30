@@ -26,16 +26,23 @@ All public message groups are in scope. Discovery stores the original group
 ID up to 512 bytes. It skips unrepresentable group IDs and language codes
 with an exclusion reason so later edits can still be processed.
 
-The worker scans only settled edits that are still current. Each stage waits
+The worker scans only settled edits that are still current. Screening waits
 for a full request. A request is full at the configured count or when the
 next item would exceed 65,536 bytes including instructions, schema and JSON
 escaping. Leave that item for the next request. Skip and count an item that
 cannot fit alone. A partial queue can wait indefinitely. Recheck eligibility
 before dispatch.
 
+Only screening is scheduled for new work. The `needs-confirmation` item state
+is retained for high screening findings and now means awaiting human review.
+Confirmation requests and decisions already stored in the database remain
+readable as legacy evidence but are not reprocessed or required for eligibility.
+
 ## Operational reporting
 
-The report's `operational` section gives snapshot aggregates per stage.
+The report's `operational` section gives snapshot aggregates for the active
+screening stage. Historical confirmation requests remain in storage but are
+not included as an active stage in new report output.
 `pending` includes both `due` and `deferred` items. `oldestDueSeconds` is
 the age of the oldest due timestamp, or null when none is due. Request
 outcomes count each request once. A restriction overrides its stored outcome.

@@ -38,9 +38,9 @@ Echo is optional. Load the extension with `wfLoadExtension( 'TranslationQA' );`.
 Processing and review are disabled independently by default.
 
 Set `$wgTranslationQAMode` to `dry-run` to prepare requests locally, `collect`
-to queue edits and poll existing batches, or `live` to submit batches through
-the isolated OpenRouter gateway. Set `$wgTranslationQAScreeningModel` to match
-the gateway model for live screening. Use `off` to stop processing.
+to queue edits and poll existing batches, or `live` to submit screening batches
+through the isolated OpenRouter gateway. Set `$wgTranslationQAScreeningModel` to
+match the gateway model for live screening. Use `off` to stop processing.
 
 Run `php maintenance/run.php TranslationQA:Worker` periodically from the
 MediaWiki root. Use `php maintenance/run.php TranslationQA:Report` for queue
