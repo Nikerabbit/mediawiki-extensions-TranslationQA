@@ -11,13 +11,17 @@ use MediaWiki\Exception\PermissionsError;
 use MediaWiki\Extension\Translate\MessageGroupProcessing\MessageGroups;
 use MediaWiki\Extension\Translate\MessageGroups\MessageGroup;
 use MediaWiki\Extension\Translate\Services as TranslateServices;
+use MediaWiki\Extension\Translate\SystemUsers\FuzzyBot;
 use MediaWiki\Extension\TranslationQA\Domain\RevisionDiscovery;
 use MediaWiki\Extension\TranslationQA\Domain\Stage;
 use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
 use MediaWiki\Extension\TranslationQA\Evaluation\ModelResponse;
 use MediaWiki\Extension\TranslationQA\Evaluation\Verdict;
+use MediaWiki\Extension\TranslationQA\Review\FollowUpFilter;
 use MediaWiki\Extension\TranslationQA\Review\HumanReviewFilter;
 use MediaWiki\Extension\TranslationQA\Review\HumanReviewVerdict;
+use MediaWiki\Extension\TranslationQA\Review\ReviewActionType;
+use MediaWiki\Extension\TranslationQA\Review\ReviewNotificationService;
 use MediaWiki\Extension\TranslationQA\Review\ReviewQueue;
 use MediaWiki\Extension\TranslationQA\Scheduling\LiveWorker;
 use MediaWiki\Extension\TranslationQA\Settings;
@@ -28,6 +32,7 @@ use MediaWiki\Extension\TranslationQA\Storage\ScanStore;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\Http\HttpRequestFactory;
 use MediaWiki\MainConfigNames;
+use MediaWiki\Notification\NotificationService;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Request\FauxRequest;
 use MediaWiki\Revision\RevisionRecord;
@@ -162,6 +167,275 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertTrue( ( new RequestStore( $this->getDb() ) )->record(
 			$this->scan, $stage, $items, self::NOW + 901, $response
 		) );
+	}
+
+	private function translatorNotice( User $user, int $revision ): ?array {
+		$module = 'translationqa-translator-finding';
+		$context = new RequestContext();
+		$context->setUser( $user );
+		$context->setRequest( new FauxRequest( [
+			'action' => $module, 'title' => 'Message/fi', 'revision' => (string)$revision,
+		] ) );
+		$api = new ApiMain( $context, true, true );
+		$api->execute();
+		$this->assertSame( 'private', $api->getCacheMode() );
+		return $api->getResult()->getResultData()[$module]['finding'] ?? null;
+	}
+
+	public function testHistoricalReviewAndAuthorOnlyNotification(): void {
+		$author = $this->getTestUser()->getUser();
+		$this->seed( [ 'fi' ], 'live', options: [ 'authors' => [ 'fi' => $author ] ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$rev = $this->edits['fi'];
+		$reviewer = $this->viewer();
+		$this->assertTrue( $this->queue()->assess( $reviewer, $id, HumanReviewVerdict::UNSURE, 42, true ) );
+		$read = fn () => $this->getDb()->newSelectQueryBuilder()->select( '*' )->from( 'tqa_human_review' )
+			->where( [ 'tqh_item' => $id ] )->caller( __METHOD__ )->fetchRow();
+		$before = $read();
+		$actions = $this->getServiceContainer()->getService( 'TranslationQA.ActionStore' );
+		$service = $this->getServiceContainer()->getService( 'TranslationQA.TranslatorEligibility' );
+		$find = static fn ( $user ) => $service->find( $user, $rev->getPageId(), $rev->getId() );
+		$this->assertNull( $find( $author ) );
+		$type = ReviewActionType::NOTIFY;
+		$this->assertTrue( $actions->claim( $id, 7, $type, $rev->getId(), self::NOW ) );
+		$this->assertNull( $find( $author ) );
+		$this->assertTrue( $actions->complete( $id, 7, $type, self::NOW + 2 ) );
+		$this->assertSame( 'Private reason', $find( $author )?->explanation );
+		$this->assertSame(
+			[ 'category' => 'syntax', 'explanation' => 'Private reason' ],
+			$this->translatorNotice( $author, $rev->getId() )
+		);
+		$this->assertNull( $this->translatorNotice( $this->getTestSysop()->getUser(), $rev->getId() ) );
+		$this->assertNull( $find( $this->getTestSysop()->getUser() ) );
+		$this->assertFalse( $actions->claim( $id, 8, $type, $rev->getId(), self::NOW + 3 ) );
+		$this->assertEquals( $before, $read() );
+		$this->editPage( 'Message/en', 'Changed source' );
+		$this->assertNull( $find( $author ) );
+	}
+
+	public static function provideEvidenceChanges(): array {
+		return [
+			[ 'later edit' ], [ 'neighbour' ], [ 'fingerprint' ], [ 'restricted' ],
+			[ 'purged' ], [ 'documentation' ], [ 'suppressed' ], [ 'withdrawn' ],
+		];
+	}
+
+	/** @dataProvider provideEvidenceChanges */
+	public function testOnlyExactRecordedFuzzySuccessorSharesFinding( string $change ): void {
+		$this->seed( [ 'fi', 'sv' ], 'live' );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax', 'sv' => 'meaning' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$rev = $this->edits['fi'];
+		$actions = $this->getServiceContainer()->getService( 'TranslationQA.ActionStore' );
+		$service = $this->getServiceContainer()->getService( 'TranslationQA.TranslatorEligibility' );
+		$user = $this->getTestSysop()->getUser();
+		$type = ReviewActionType::OUTDATE;
+		$this->assertTrue( $actions->claim( $id, 7, $type, $rev->getId(), self::NOW ) );
+		$this->assertNull( $service->find( $user, $rev->getPageId(), $rev->getId() ) );
+		$next = $this->editPage(
+			'Message/fi', TRANSLATE_FUZZY . 'Synthetic fi', performer: FuzzyBot::getUser()
+		)->getNewRevision()->getId();
+		$find = static fn () => $service->find( $user, $rev->getPageId(), $next );
+		$this->assertNull( $find() );
+		$this->assertTrue( $actions->complete( $id, 7, $type, self::NOW + 2, $next ) );
+		$this->assertSame( Verdict::SYNTAX, $find()?->category );
+		$this->assertNull( $this->queue()->detail( $this->viewer(), $id ) );
+		$this->assertNotNull( $this->queue()->historyDetail( $this->viewer(), $id ) );
+		$this->assertCount( 1, $this->queue()->page(
+			$this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION,
+			assessment: HumanReviewFilter::ALL, followup: FollowUpFilter::OUTDATE
+		)['items'] );
+		$db = $this->getDb();
+		match ( $change ) {
+			'later edit' => $this->editPage( 'Message/fi', 'New translation' ),
+			'neighbour' => $this->editPage( 'Message/sv', 'New translation' ),
+			'documentation' => $this->editPage( 'Message/qqq', 'New docs' ),
+			'fingerprint' => $db->newUpdateQueryBuilder()->update( 'tqa_member' )
+				->set( [ 'tqm_fingerprint' => 'v1:changed' ] )->where( [ 'tqm_item' => $id ] )
+				->caller( __METHOD__ )->execute(),
+			'restricted' => $db->newUpdateQueryBuilder()->update( 'tqa_request' )
+				->set( [ 'tqr_restricted' => $db->timestamp( self::NOW ) ] )->where( [ 'tqr_scan' => $this->scan ] )
+				->caller( __METHOD__ )->execute(),
+			'purged' => $db->newUpdateQueryBuilder()->update( 'tqa_decision' )
+				->set( [ 'tqd_reason' => null, 'tqd_reason_purged' => $db->timestamp( self::NOW ) ] )
+				->where( [ 'tqd_verdict' => 'syntax' ] )->caller( __METHOD__ )->execute(),
+			'suppressed' => $db->newUpdateQueryBuilder()->update( 'revision' )
+				->set( [ 'rev_deleted' => 15 ] )->where( [ 'rev_id' => $rev->getId() ] )
+				->caller( __METHOD__ )->execute(),
+			'withdrawn' => $actions->withdraw( $id, 7, self::NOW + 3 ),
+		};
+		$this->assertNull( $find() );
+	}
+
+	public function testEditorFollowUpReusesAssessmentAndRejectsStaleTabs(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ], 'live' );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$user = $this->getTestSysop()->getUser();
+		$this->assertTrue( $this->queue()->assess( $user, $id, HumanReviewVerdict::CORRECT, 19, true ) );
+		$read = fn () => $this->getDb()->newSelectQueryBuilder()->select( '*' )->from( 'tqa_human_review' )
+			->where( [ 'tqh_item' => $id ] )->caller( __METHOD__ )->fetchRow();
+		$before = $read();
+		$this->assertSame( $before->tqh_timestamp, $this->queue()->detail( $user, $id )->humanReviewTimestamp );
+		$params = [ 'item' => (string)$id, 'verdict' => 'correct', 'followup' => 'edit' ];
+		$this->assertAssessmentFailure( $this->assessmentApi( $params, $user ) );
+		$this->assertAssessmentFailure( $this->assessmentApi( $params + [ 'expected' => 'none' ], $user ) );
+		$api = $this->assessmentApi( $params + [ 'expected' => 'correct' ], $user );
+		$api->execute();
+		$result = $api->getResult()->getResultData()['translationqa-assess'];
+		$this->assertTrue( $result['assessmentSaved'] );
+		$this->assertSame( 'open', $result['status'] );
+		$this->assertStringContainsString( 'showMessage=Message', $result['editorUrl'] );
+		$this->assertStringContainsString( 'language=fi', $result['editorUrl'] );
+		$this->assertEquals( $before, $read() );
+		$actions = $this->getServiceContainer()->getService( 'TranslationQA.ActionStore' );
+		$this->assertSame( [], $actions->history( $id ) );
+	}
+
+	public function testPendingAndWithdrawnFollowUpHistory(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ], 'live' );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$viewer = $this->viewer();
+		$queue = $this->queue();
+		$this->assertTrue( $queue->assess( $viewer, $id, HumanReviewVerdict::UNSURE ) );
+		$services = $this->getServiceContainer();
+		$actor = $services->getActorStore()->findActorId( $viewer->getUser(), $this->getDb() );
+		$actions = $services->getService( 'TranslationQA.ActionStore' );
+		$type = ReviewActionType::NOTIFY;
+		$revision = $this->edits['fi']->getId();
+		$this->assertFalse( $actions->claim( $id, $actor, $type, $revision, self::NOW, HumanReviewVerdict::MINOR ) );
+		$this->assertTrue( $actions->claim( $id, $actor, $type, $revision, self::NOW, HumanReviewVerdict::UNSURE ) );
+		$this->assertFalse( $queue->assess( $viewer, $id, HumanReviewVerdict::INCORRECT ) );
+		$this->assertFalse( $actions->withdraw( $id, $actor, self::NOW ) );
+		$state = DecisionDisposition::NEEDS_CONFIRMATION;
+		$items = static fn ( $filter ) => $queue->page(
+			$viewer, $state, assessment: HumanReviewFilter::REVIEWED, followup: $filter
+		)['items'];
+		$this->assertCount( 1, $items( FollowUpFilter::NONE ) );
+		$this->assertTrue( $actions->complete( $id, $actor, $type, self::NOW + 1 ) );
+		$this->assertCount( 0, $items( FollowUpFilter::NONE ) );
+		$this->assertCount( 1, $items( FollowUpFilter::NOTIFY ) );
+		$this->assertTrue( $queue->assess( $viewer, $id, HumanReviewVerdict::INCORRECT ) );
+		$this->assertSame( 'withdrawn', $actions->history( $id )['notify']->tqa_state );
+		$this->assertCount( 1, $items( FollowUpFilter::NOTIFY ) );
+		$this->assertSame( [], $actions->activeForItem( $id ) );
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'Follow-up history', $html );
+		$this->assertStringContainsString( 'Notification requested', $html );
+		$this->assertStringContainsString( 'withdrawn', $html );
+		$this->assertStringNotContainsString( 'tqa_actor', $html );
+	}
+
+	public function testNotificationUsesOriginalAuthorAndMinimalPayloadOnce(): void {
+		$this->setMwGlobals( 'wgEchoNotifications', [ ReviewNotificationService::NOTIFICATION_TYPE => [] ] );
+		$author = $this->getTestUser()->getUser();
+		$this->seed( [ 'fi' ], 'live', options: [ 'authors' => [ 'fi' => $author ] ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$viewer = $this->viewer( user: $this->getTestSysop()->getUser() );
+		$this->assertTrue( $this->queue()->assess( $viewer, $id, HumanReviewVerdict::UNSURE ) );
+		$services = $this->getServiceContainer();
+		$actions = $services->getService( 'TranslationQA.ActionStore' );
+		$notifications = $this->createMock( NotificationService::class );
+		$sent = [];
+		$notifications->expects( $this->once() )->method( 'notify' )->willReturnCallback(
+			static function ( $notification, $recipients ) use ( &$sent ) {
+				$sent = [ $notification->getProperties(), $recipients->getRecipients() ];
+			}
+		);
+		$service = new ReviewNotificationService(
+			$notifications, true, $this->queue(), $actions,
+			$services->getActorStore(), $services->getConnectionProvider()
+		);
+		$detail = $this->queue()->detail( $viewer, $id );
+		$this->assertSame( 'accepted', $service->notify( $viewer, $detail )->value );
+		$this->assertSame( 'claimed', $service->notify( $viewer, $detail )->value );
+		$this->assertSame( [ 'item', 'revision', 'group', 'language', 'message', 'category' ], array_keys( $sent[0] ) );
+		$this->assertSame( $this->edits['fi']->getId(), $sent[0]['revision'] );
+		$this->assertCount( 1, $sent[1] );
+		$this->assertTrue( $author->equals( $sent[1][0] ) );
+	}
+
+	public function testOptionalEchoAssessmentApi(): void {
+		$this->enableReviewer();
+		$author = $this->getTestUser()->getUser();
+		$this->seed( [ 'fi' ], 'live', options: [ 'authors' => [ 'fi' => $author ] ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'meaning' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$reviewer = $this->getTestSysop()->getUser();
+		$params = [ 'item' => (string)$id, 'verdict' => 'unsure', 'expected' => 'none', 'followup' => 'notify' ];
+		$api = $this->assessmentApi( $params, $reviewer );
+		$actions = $this->getServiceContainer()->getService( 'TranslationQA.ActionStore' );
+		$page = $this->specialPage( [ 'item' => (string)$id ] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'data-followup-choice="edit"', $html );
+		$this->assertStringNotContainsString( 'data-followup-choice="outdate"', $html );
+		if ( !\MediaWiki\Registration\ExtensionRegistry::getInstance()->isLoaded( 'Echo' ) ) {
+			$this->assertStringNotContainsString( 'data-followup-choice="notify"', $html );
+			$this->assertAssessmentFailure( $api );
+			$this->assertNull( $this->queue()->detail( $reviewer, $id )->humanReview );
+			$this->assertSame( [], $actions->history( $id ) );
+			return;
+		}
+		$this->assertStringContainsString( 'data-followup-choice="notify"', $html );
+		$this->assertStringContainsString( 'Only the original translator', $html );
+		$api->execute();
+		$result = $api->getResult()->getResultData()['translationqa-assess'];
+		$this->assertSame( 'accepted', $result['status'] );
+		$this->assertSame( 'active', $actions->history( $id )['notify']->tqa_state );
+		$params['expected'] = 'unsure';
+		$this->assertAssessmentFailure( $this->assessmentApi( $params, $reviewer ) );
+	}
+
+	public function testSourceFindingsAreNeverActionable(): void {
+		$this->seed( [ 'fi' ], 'live' );
+		$this->record( Stage::SCREENING, [ 'fi' => 'source' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->assertNotNull( $this->queue()->detail( $this->viewer(), $id ) );
+		$this->assertNull( $this->queue()->actionableDetail( $this->viewer(), $id ) );
+	}
+
+	public function testOutdateApiAndReadOnlyHistory(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi' ], 'live' );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$user = $this->getTestSysop()->getUser();
+		$params = [ 'item' => (string)$id, 'verdict' => 'correct', 'expected' => 'none', 'followup' => 'outdate' ];
+		$this->assertAssessmentFailure( $this->assessmentApi( $params, $user ) );
+		$this->assertNull( $this->queue()->detail( $user, $id )->humanReview );
+		$authority = $this->createStub( Authority::class );
+		$authority->method( 'isAllowed' )->willReturn( true );
+		$authority->method( 'getUser' )->willReturn( $user );
+		$authority->method( 'authorizeRead' )->willReturn( true );
+		$authority->method( 'authorizeWrite' )->willReturn( true );
+		$authority->method( 'definitelyCan' )->willReturn( true );
+		$api = $this->assessmentApi( $params, $user, authority: $authority );
+		$api->execute();
+		$this->assertSame( 'success', $api->getResult()->getResultData()['translationqa-assess']['status'] );
+		$this->assertNull( $this->queue()->detail( $user, $id ) );
+		$page = $this->specialPage( [
+			'item' => (string)$id, 'assessment' => 'reviewed', 'followup' => 'outdate',
+		] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'This finding is read-only.', $html );
+		$this->assertStringNotContainsString( 'data-assessment-verdict', $html );
+		$this->assertStringContainsString( 'followup=outdate', $html );
+	}
+
+	public function testFixtureCannotTriggerFollowUp(): void {
+		$this->seed( [ 'fi' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->assertNull( $this->queue()->actionableDetail( $this->viewer(), $id ) );
 	}
 
 	public function testDisabledAndDenied(): void {
@@ -709,8 +983,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$page->getOutput()->considerCacheSettingsFinal();
 		$this->assertFalse( $page->getOutput()->couldBePublicCached() );
 		$html = $page->getOutput()->getHTML();
-		$this->assertContains( 'ext.translationQA.filters', $page->getOutput()->getModules() );
-		$this->assertNotContains( 'ext.translationQA.detail', $page->getOutput()->getModules() );
+		$this->assertContains( 'ext.translationQA.admin', $page->getOutput()->getModules() );
 		foreach ( [ 'language', 'group', 'translator' ] as $name ) {
 			$this->assertStringContainsString( 'for="mw-translationqa-' . $name . '"', $html );
 			$this->assertStringContainsString( 'id="mw-translationqa-' . $name . '"', $html );
@@ -997,10 +1270,13 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertStringContainsString( 'estimated visible review time', $html );
 		$this->assertStringContainsString( 'Your previous choice', $html );
 		$this->assertSame( 4, substr_count( $html, 'data-assessment-verdict=' ) );
-		$this->assertSame( 1, substr_count( $html, 'aria-pressed="true"' ) );
-		$this->assertMatchesRegularExpression( '/data-assessment-verdict="minor"[^>]*aria-pressed="true"/', $html );
-		$this->assertContains( 'ext.translationQA.detail', $page->getOutput()->getModules() );
-		$this->assertNotContains( 'ext.translationQA.filters', $page->getOutput()->getModules() );
+		$this->assertSame( 1, substr_count( $html, 'data-assessment-verdict="minor"' ) );
+		$this->assertMatchesRegularExpression(
+			'/data-assessment-verdict="minor"[^>]*checked/', $html
+		);
+		$this->assertStringNotContainsString( 'data-followup-choice=', $html );
+		$this->assertStringContainsString( 'Save assessment', $html );
+		$this->assertContains( 'ext.translationQA.admin', $page->getOutput()->getModules() );
 
 		$other = $this->getMutableTestUser( [ 'sysop' ], 'TranslationQA API Reviewer' )->getUser();
 		$this->assertNull( $this->queue()->detail( $other, $id )->humanReview );
@@ -1136,7 +1412,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		] as $expected ) {
 			$this->assertStringContainsString( $expected, $html );
 		}
-		$this->assertContains( 'ext.translationQA.detail', $page->getOutput()->getModules() );
+		$this->assertContains( 'ext.translationQA.admin', $page->getOutput()->getModules() );
 		$this->assertStringContainsString( 'data-revision-id="' . $this->edits['fi']->getId() . '"', $html );
 		$this->assertStringContainsString( 'data-parent-id="' . $this->edits['fi']->getParentId() . '"', $html );
 		$this->assertStringContainsString( '<h2>AI reason</h2>', $html );

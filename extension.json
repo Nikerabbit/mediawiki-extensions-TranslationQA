@@ -22,10 +22,46 @@
 		"remoteExtPath": "TranslationQA"
 	},
 	"ResourceModules": {
-		"ext.translationQA.filters": {
+		"ext.translationQA.review": {
+			"class": "MediaWiki\\ResourceLoader\\CodexModule",
+			"codexStyleOnly": true,
+			"codexComponents": [
+				"CdxButton",
+				"CdxTextInput"
+			],
+			"styles": "resources/review.css"
+		},
+		"ext.translationQA.translatorNotice": {
+			"scripts": [
+				"resources/translatorNotice.js"
+			],
+			"styles": [
+				"resources/translatorNotice.css"
+			],
+			"messages": [
+				"translationqa-translator-ai-label",
+				"translationqa-translator-issue",
+				"translationqa-translator-category-meaning",
+				"translationqa-translator-category-omission",
+				"translationqa-translator-category-syntax",
+				"translationqa-translator-category-untranslated",
+				"translationqa-translator-category-language",
+				"translationqa-translator-category-nonsense",
+				"translationqa-translator-category-other"
+			],
+			"dependencies": [
+				"ext.translate.editor",
+				"mediawiki.api"
+			]
+		},
+		"ext.translationQA.admin": {
 			"class": "MediaWiki\\ResourceLoader\\CodexModule",
 			"packageFiles": [
-				"resources/filters.js"
+				"resources/admin.js",
+				"resources/filters.js",
+				"resources/history.js",
+				"resources/backTranslation.js",
+				"resources/assessment.js"
 			],
 			"mwComponents": [
 				"MwUserLookup"
@@ -37,41 +73,38 @@
 				"mediawiki.api",
 				"mediawiki.language.names",
 				"mediawiki.languageselector.lookup",
-				"mediawiki.util"
-			]
-		},
-		"ext.translationQA.review": {
-			"class": "MediaWiki\\ResourceLoader\\CodexModule",
-			"codexStyleOnly": true,
-			"codexComponents": [
-				"CdxButton",
-				"CdxTextInput"
-			],
-			"styles": "resources/review.css"
-		},
-		"ext.translationQA.detail": {
-			"scripts": [
-				"resources/history.js",
-				"resources/backTranslation.js",
-				"resources/assessment.js"
+				"mediawiki.util",
+				"mediawiki.diff.styles"
 			],
 			"styles": [
 				"resources/history.css",
 				"resources/assessment.css"
 			],
 			"messages": [
-				"translationqa-assess-unavailable",
 				"translationqa-history-author-unavailable",
 				"translationqa-history-diff-label",
 				"translationqa-back-translate",
 				"translationqa-back-translate-pending",
 				"translationqa-back-translate-unavailable",
-				"translationqa-back-translation-heading"
-			],
-			"dependencies": [
-				"mediawiki.api",
-				"mediawiki.diff.styles",
-				"mediawiki.util"
+				"translationqa-back-translation-heading",
+				"translationqa-assess-unavailable",
+				"translationqa-assess-saved",
+				"translationqa-assess-submit",
+				"translationqa-assess-previous",
+				"translationqa-assess-status-pending",
+				"translationqa-assess-status-uncertain",
+				"translationqa-assess-status-claimed",
+				"translationqa-assess-status-failed",
+				"translationqa-assess-status-skipped",
+				"translationqa-assess-status-unavailable",
+				"translationqa-assess-status-open",
+				"translationqa-assess-status-success",
+				"translationqa-assess-status-accepted",
+				"translationqa-assess-previous-time",
+				"translationqa-assess-edit",
+				"translationqa-assess-notify",
+				"translationqa-assess-outdate",
+				"translationqa-assess-unknown"
 			]
 		}
 	},
@@ -79,13 +112,21 @@
 		"translationqa-assess": {
 			"class": "MediaWiki\\Extension\\TranslationQA\\Api\\ApiAssess",
 			"services": [
-				"TranslationQA.ReviewQueue"
+				"TranslationQA.ReviewQueue",
+				"TranslationQA.FollowUp"
 			]
 		},
 		"translationqa-backtranslate": {
 			"class": "MediaWiki\\Extension\\TranslationQA\\Api\\ApiBackTranslate",
 			"services": [
 				"TranslationQA.BackTranslation"
+			]
+		},
+		"translationqa-translator-finding": {
+			"class": "MediaWiki\\Extension\\TranslationQA\\Api\\ApiTranslatorFinding",
+			"services": [
+				"TranslationQA.TranslatorEligibility",
+				"PageStore"
 			]
 		}
 	},
@@ -94,7 +135,9 @@
 			"class": "MediaWiki\\Extension\\TranslationQA\\Special\\SpecialTranslationQA",
 			"services": [
 				"TranslationQA.ReviewQueue",
-				"TranslationQA.BackTranslation"
+				"TranslationQA.BackTranslation",
+				"TranslationQA.FollowUp",
+				"TranslationQA.ActionStore"
 			]
 		}
 	},
@@ -113,9 +156,15 @@
 		"MediaWiki\\Extension\\TranslationQA\\Tests\\Fixtures\\": "tests/phpunit/fixtures/"
 	},
 	"Hooks": {
-		"LoadExtensionSchemaUpdates": "schema"
+		"LoadExtensionSchemaUpdates": "schema",
+		"BeforePageDisplay": "main",
+		"BeforeCreateEchoEvent": "MediaWiki\\Extension\\TranslationQA\\Review\\EchoNotificationHookHandler::onBeforeCreateEchoEvent",
+		"EchoGetBundleRules": "MediaWiki\\Extension\\TranslationQA\\Review\\EchoNotificationHookHandler::onEchoGetBundleRules"
 	},
 	"HookHandlers": {
+		"main": {
+			"class": "MediaWiki\\Extension\\TranslationQA\\Hooks"
+		},
 		"schema": {
 			"class": "MediaWiki\\Extension\\TranslationQA\\SchemaHooks"
 		}
@@ -123,6 +172,18 @@
 	"ServiceWiringFiles": [
 		"src/ServiceWiring.php"
 	],
+	"QUnitTestModule": {
+		"localBasePath": "",
+		"remoteExtPath": "TranslationQA",
+		"scripts": [
+			"tests/qunit/translatorNotice.test.js",
+			"tests/qunit/assessment.test.js"
+		],
+		"dependencies": [
+			"ext.translationQA.translatorNotice",
+			"ext.translationQA.admin"
+		]
+	},
 	"config": {
 		"TranslationQAMode": {
 			"value": "off"

@@ -62,7 +62,11 @@ function groupLookup( input ) {
 }
 
 $( () => {
-	const fields = document.querySelector( '.mw-translationqa-filters' ).elements;
+	const filters = document.querySelector( '.mw-translationqa-filters' );
+	if ( !filters ) {
+		return;
+	}
+	const fields = filters.elements;
 	const language = fields.namedItem( 'language' );
 	const translator = fields.namedItem( 'translator' );
 	const group = fields.namedItem( 'group' );

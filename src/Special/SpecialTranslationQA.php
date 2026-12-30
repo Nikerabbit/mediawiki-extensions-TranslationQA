@@ -6,12 +6,15 @@ use InvalidArgumentException;
 use MediaWiki\Extension\TranslationQA\Domain\Candidate;
 use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
 use MediaWiki\Extension\TranslationQA\Review\BackTranslationService;
+use MediaWiki\Extension\TranslationQA\Review\FollowUpFilter;
+use MediaWiki\Extension\TranslationQA\Review\FollowUpService;
 use MediaWiki\Extension\TranslationQA\Review\HumanReviewFilter;
 use MediaWiki\Extension\TranslationQA\Review\HumanReviewVerdict;
 use MediaWiki\Extension\TranslationQA\Review\ReviewDetail;
 use MediaWiki\Extension\TranslationQA\Review\ReviewItem;
 use MediaWiki\Extension\TranslationQA\Review\ReviewQueue;
 use MediaWiki\Extension\TranslationQA\Review\ReviewStage;
+use MediaWiki\Extension\TranslationQA\Storage\ActionStore;
 use MediaWiki\Html\Html;
 use MediaWiki\SpecialPage\SpecialPage;
 use MediaWiki\Title\Title;
@@ -20,7 +23,9 @@ use Throwable;
 final class SpecialTranslationQA extends SpecialPage {
 	public function __construct(
 		private readonly ReviewQueue $queue,
-		private readonly BackTranslationService $backTranslation
+		private readonly BackTranslationService $backTranslation,
+		private readonly FollowUpService $followUp,
+		private readonly ActionStore $actions
 	) {
 		parent::__construct( 'TranslationQA' );
 	}
@@ -51,6 +56,7 @@ final class SpecialTranslationQA extends SpecialPage {
 		}
 
 		$out->addModuleStyles( 'ext.translationQA.review' );
+		$out->addModules( 'ext.translationQA.admin' );
 		$itemParam = $this->getRequest()->getValues( 'item' );
 		$isDetail = isset( $itemParam['item'] );
 		try {
@@ -59,10 +65,17 @@ final class SpecialTranslationQA extends SpecialPage {
 				$id = $this->positiveId( $itemParam['item'] );
 				$detail = $filters !== null && $id !== null
 					? $this->queue->detail( $this->getAuthority(), $id ) : null;
+				$historical = false;
+				if ( !$detail && $id && $filters && in_array(
+					$filters['followup'], [ FollowUpFilter::OUTDATE, FollowUpFilter::NOTIFY ], true
+				) ) {
+					$detail = $this->queue->historyDetail( $this->getAuthority(), $id );
+					$historical = true;
+				}
 				if ( $filters === null || $detail === null ) {
 					$html = Html::element( 'p', [], $this->msg( 'translationqa-detail-unavailable' )->text() );
 				} else {
-					$html = $this->renderDetail( $filters, $detail );
+					$html = $this->renderDetail( $filters, $detail, $historical );
 				}
 			} elseif ( $filters === null ) {
 				$html = Html::element( 'p', [ 'role' => 'alert' ], $this->msg( 'translationqa-invalid' )->text() );
@@ -70,7 +83,8 @@ final class SpecialTranslationQA extends SpecialPage {
 			} else {
 				$result = $this->queue->page(
 					$this->getAuthority(), $filters['state'], $filters['language'],
-					$filters['group'], $filters['before'], $filters['translator'], $filters['assessment']
+					$filters['group'], $filters['before'], $filters['translator'],
+					$filters['assessment'], $filters['followup']
 				);
 				$html = $result === null
 					? Html::element( 'p', [], $this->msg( 'translationqa-unavailable' )->text() )
@@ -86,12 +100,12 @@ final class SpecialTranslationQA extends SpecialPage {
 	/**
 	 * @return array{
 	 * 	state:DecisionDisposition,language:?string,group:?string,translator:?string,before:?int,
-	 * 	assessment:HumanReviewFilter
+	 * 	assessment:HumanReviewFilter,followup:FollowUpFilter
 	 * }|null
 	 */
 	private function readFilters(): ?array {
 		$params = $this->getRequest()->getValues(
-			'state', 'language', 'group', 'translator', 'before', 'assessment'
+			'state', 'language', 'group', 'translator', 'before', 'assessment', 'followup'
 		);
 		$default = $this->queue->live ? DecisionDisposition::NEEDS_CONFIRMATION : DecisionDisposition::CANDIDATE;
 		$stateValue = $params['state'] ?? $default->value;
@@ -99,6 +113,8 @@ final class SpecialTranslationQA extends SpecialPage {
 		$group = $params['group'] ?? '';
 		$translator = $params['translator'] ?? '';
 		$before = $params['before'] ?? null;
+		$followUpValue = $params['followup'] ?? FollowUpFilter::ALL->value;
+		$followUp = is_string( $followUpValue ) ? FollowUpFilter::tryFrom( $followUpValue ) : null;
 		$assessmentValue = $params['assessment'] ?? HumanReviewFilter::UNREVIEWED->value;
 		if ( !is_string( $stateValue ) || !is_string( $language ) || !is_string( $group ) ||
 			!is_string( $translator ) ||
@@ -109,7 +125,7 @@ final class SpecialTranslationQA extends SpecialPage {
 		$state = DecisionDisposition::tryFrom( $stateValue );
 		$assessment = HumanReviewFilter::tryFrom( $assessmentValue );
 		if ( !$state || !in_array( $state, ReviewQueue::STATES, true ) ||
-			$assessment === null ||
+			$assessment === null || $followUp === null ||
 			!$this->validFilter( $language, Candidate::LANGUAGE_BYTES ) ||
 			!$this->validFilter( $group, Candidate::GROUP_BYTES ) ||
 			!$this->validFilter( $translator, 255 )
@@ -135,6 +151,7 @@ final class SpecialTranslationQA extends SpecialPage {
 			'translator' => $translator,
 			'before' => $cursor,
 			'assessment' => $assessment,
+			'followup' => $followUp,
 		];
 	}
 
@@ -192,7 +209,7 @@ final class SpecialTranslationQA extends SpecialPage {
 		try {
 			$summary = $this->queue->summary(
 				$this->getAuthority(), $filters['state'], $filters['language'],
-				$filters['group'], $filters['translator']
+				$filters['group'], $filters['translator'], $filters['followup']
 			);
 		} catch ( Throwable ) {
 			return '';
@@ -268,7 +285,6 @@ final class SpecialTranslationQA extends SpecialPage {
 	 * @param array $filters Validated values from readFilters()
 	 */
 	private function filterForm( array $filters ): string {
-		$this->getOutput()->addModules( 'ext.translationQA.filters' );
 		$options = '';
 		foreach ( ReviewQueue::STATES as $state ) {
 			$attributes = [ 'value' => $state->value ];
@@ -298,6 +314,16 @@ final class SpecialTranslationQA extends SpecialPage {
 		$content .= Html::rawElement( 'label', [],
 			Html::element( 'span', [], $this->msg( 'translationqa-assessment' )->text() ) .
 			Html::rawElement( 'select', [ 'name' => 'assessment' ], $assessmentOptions )
+		);
+		$options = '';
+		foreach ( FollowUpFilter::cases() as $filter ) {
+			$options .= Html::element( 'option', [
+				'value' => $filter->value, 'selected' => $filter === $filters['followup'],
+			], $this->msg( 'translationqa-followup-' . $filter->value )->text() );
+		}
+		$content .= Html::rawElement( 'label', [],
+			Html::element( 'span', [], $this->msg( 'translationqa-followup' )->text() ) .
+			Html::rawElement( 'select', [ 'name' => 'followup' ], $options )
 		);
 		$limits = [ 'language' => Candidate::LANGUAGE_BYTES, 'group' => Candidate::GROUP_BYTES, 'translator' => 255 ];
 		foreach ( $limits as $name => $limit ) {
@@ -388,6 +414,9 @@ final class SpecialTranslationQA extends SpecialPage {
 			'translator' => $filters['translator'] ?? '',
 			'assessment' => $filters['assessment']->value,
 		];
+		if ( $filters['followup'] !== FollowUpFilter::ALL ) {
+			$query['followup'] = $filters['followup']->value;
+		}
 		if ( $filters['before'] !== null ) {
 			$query['before'] = $filters['before'];
 		}
@@ -397,7 +426,7 @@ final class SpecialTranslationQA extends SpecialPage {
 	/**
 	 * @param array $filters Validated values from readFilters()
 	 */
-	private function renderDetail( array $filters, ReviewDetail $detail ): string {
+	private function renderDetail( array $filters, ReviewDetail $detail, bool $historical ): string {
 		$item = $detail->item;
 		$title = Title::newFromPageIdentity( $item->page );
 		$html = $this->queue->live ? '' : $this->notice();
@@ -407,7 +436,7 @@ final class SpecialTranslationQA extends SpecialPage {
 		$metadata = $this->metadataItem( 'translationqa-detail-page', $title->getPrefixedText() );
 		$metadata .= $this->metadataItem( 'translationqa-detail-language', $item->candidate->language );
 		$metadata .= $this->metadataItem( 'translationqa-detail-author',
-			$detail->author ?? $this->msg( 'translationqa-author-unavailable' )->text() );
+			$detail->author?->getName() ?? $this->msg( 'translationqa-author-unavailable' )->text() );
 		$metadata .= $this->metadataItem( 'translationqa-detail-time', $this->getLanguage()->userTimeAndDate(
 			wfTimestamp( TS_MW, $item->candidate->edit->timestamp ), $this->getUser()
 		) );
@@ -427,7 +456,7 @@ final class SpecialTranslationQA extends SpecialPage {
 			);
 		}
 		$translation = $this->textSection( 'translationqa-translation', $fields['translation'], $fields['language'] );
-		if ( strcasecmp( $fields['language'], 'en' ) !== 0 && trim( $fields['translation'] ) !== '' &&
+		if ( !$historical && strcasecmp( $fields['language'], 'en' ) !== 0 && trim( $fields['translation'] ) !== '' &&
 			$this->backTranslation->hasConfiguredMachineTranslation()
 		) {
 			$translation .= Html::element( 'button', [
@@ -444,9 +473,12 @@ final class SpecialTranslationQA extends SpecialPage {
 		if ( isset( $fields['documentation'] ) ) {
 			$html .= $this->documentationSection( $fields['documentation'] );
 		}
-		if ( $this->getAuthority()->getUser()->isRegistered() ) {
+		if ( $historical ) {
+			$html .= Html::element( 'p', [], $this->msg( 'translationqa-followup-history' )->text() );
+		} elseif ( $this->getAuthority()->getUser()->isRegistered() ) {
 			$html .= $this->assessmentControls( $detail );
 		}
+		$html .= $this->actionHistory( $item->id );
 		if ( $detail->parentId !== null ) {
 			$link = Html::element( 'a', [
 				'href' => $title->getLocalURL( [
@@ -467,22 +499,26 @@ final class SpecialTranslationQA extends SpecialPage {
 			'data-revision-id' => $item->candidate->edit->revisionId,
 			'data-parent-id' => $detail->parentId,
 		] );
-		$this->getOutput()->addModules( 'ext.translationQA.detail' );
 		return Html::rawElement( 'div', [
 			'class' => 'mw-translationqa-detail', 'data-item-id' => $item->id,
 		], $html );
 	}
 
 	private function assessmentControls( ReviewDetail $detail ): string {
-		$buttons = '';
+		$previous = $detail->humanReview?->value ?? 'none';
+		$choices = [ 'none', ...$this->followUp->choices( $this->getAuthority(), $detail ) ];
+		$verdicts = '';
 		foreach ( HumanReviewVerdict::cases() as $verdict ) {
-			$buttons .= Html::rawElement( 'button', [
-				'type' => 'button',
-				'class' => 'cdx-button mw-translationqa-assess-button',
+			$id = 'mw-translationqa-verdict-' . $verdict->value;
+			$verdicts .= Html::rawElement( 'label', [
+				'class' => 'mw-translationqa-assess-button',
+				'for' => $id,
+			], Html::input( 'verdict', $verdict->value, 'radio', [
+				'id' => $id,
 				'data-assessment-verdict' => $verdict->value,
-				'aria-pressed' => $detail->humanReview === $verdict ? 'true' : 'false',
-				'disabled' => true,
-			], Html::element( 'strong', [], $this->msg( 'translationqa-human-' . $verdict->value )->text() ) .
+				'checked' => $detail->humanReview === $verdict,
+			] ) .
+				Html::element( 'strong', [], $this->msg( 'translationqa-human-' . $verdict->value )->text() ) .
 				Html::element( 'span', [], $this->msg( 'translationqa-assess-' . $verdict->value )->text() ) .
 				( $detail->humanReview === $verdict
 					? Html::element( 'span', [ 'class' => 'mw-translationqa-assess-previous' ],
@@ -490,19 +526,104 @@ final class SpecialTranslationQA extends SpecialPage {
 					: '' )
 			);
 		}
-		return Html::rawElement( 'fieldset', [ 'class' => 'mw-translationqa-assess' ],
-			Html::element( 'legend', [], $this->msg( 'translationqa-assess-heading' )->text() ) .
-			Html::element( 'p', [ 'class' => 'mw-translationqa-assess-note' ],
-				$this->msg( 'translationqa-assess-note' )->text() ) .
-			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-assess-buttons' ], $buttons ) .
+		$followups = '';
+		foreach ( $choices as $choice ) {
+			$id = 'mw-translationqa-followup-' . $choice;
+			$followups .= Html::rawElement( 'label', [
+				'class' => 'mw-translationqa-followup-choice',
+				'for' => $id,
+			], Html::input( 'followup', $choice, 'radio', [
+				'id' => $id,
+				'data-followup-choice' => $choice,
+				'checked' => $choice === 'none',
+			] ) .
+				Html::element( 'strong', [], $this->msg( 'translationqa-choice-' . $choice )->text() ) .
+				Html::element( 'span', [], $this->msg( 'translationqa-followup-' . $choice . '-description' )->text() )
+			);
+		}
+		$editorLink = '';
+		if ( in_array( 'edit', $choices, true ) ) {
+			$editorLink = Html::element( 'a', [
+				'class' => 'mw-translationqa-editor-fallback',
+				'target' => '_blank',
+				'rel' => 'noopener',
+				'hidden' => true,
+			], $this->msg( 'translationqa-followup-edit-link' )->text() );
+		}
+		$content =
+			Html::rawElement( 'fieldset', [],
+				Html::element( 'legend', [], $this->msg( 'translationqa-assess-heading' )->text() ) .
+				Html::element( 'p', [ 'class' => 'mw-translationqa-assess-note' ],
+					$this->msg( 'translationqa-assess-note' )->text() ) .
+				Html::rawElement( 'div', [ 'class' => 'mw-translationqa-assess-options' ], $verdicts ) .
+				( $detail->humanReviewTimestamp !== null
+					? Html::element( 'p', [ 'class' => 'mw-translationqa-assess-previous-time' ],
+						$this->msg( 'translationqa-assess-previous-time' )->params(
+							$this->formatTimestamp( $detail->humanReviewTimestamp )
+						)->text() )
+					: '' )
+			) .
+			( count( $choices ) > 1 ? Html::rawElement( 'fieldset', [ 'class' => 'mw-translationqa-followup' ],
+				Html::element( 'legend', [], $this->msg( 'translationqa-followup-heading' )->text() ) .
+				Html::element( 'p', [ 'class' => 'mw-translationqa-followup-note' ],
+					$this->msg( 'translationqa-followup-note' )->text() ) .
+				Html::rawElement( 'div', [ 'class' => 'mw-translationqa-followup-options' ], $followups ) .
+				$editorLink
+			) : '' ) .
+			Html::element( 'button', [
+				'type' => 'submit',
+				'class' => 'cdx-button cdx-button--weight-primary cdx-button--action-progressive',
+				'data-assessment-submit' => '1',
+				'disabled' => true,
+			], $this->msg( 'translationqa-assess-submit' )->text() ) .
 			Html::element( 'p', [
 				'class' => 'mw-translationqa-assess-status',
 				'role' => 'alert',
 			] ) .
 			Html::rawElement( 'noscript', [],
 				Html::element( 'p', [], $this->msg( 'translationqa-assess-requires-js' )->text() )
-			)
-		);
+			);
+		return Html::rawElement( 'form', [
+			'class' => 'mw-translationqa-assess',
+			'data-assessment-expected' => $previous,
+		], $content );
+	}
+
+	private function actionHistory( int $itemId ): string {
+		$history = $this->actions->history( $itemId );
+		if ( !$history ) {
+			return '';
+		}
+		$items = '';
+		foreach ( [ 'notify', 'outdate' ] as $type ) {
+			$row = $history[$type] ?? null;
+			if ( !$row ) {
+				continue;
+			}
+			$state = (string)$row->tqa_state;
+			$messageKey = match ( $state ) {
+				'pending' => 'translationqa-action-history-pending',
+				'withdrawn' => 'translationqa-action-history-withdrawn',
+				default => 'translationqa-action-history-' . $type,
+			};
+			$date = $row->tqa_completed !== null ? $this->formatTimestamp( (string)$row->tqa_completed ) : '';
+			$items .= Html::rawElement( 'li', [
+				'class' => 'mw-translationqa-action-history-item mw-translationqa-action-state-' . $state,
+				'data-action-type' => $type,
+				'data-action-state' => $state,
+				'data-action-completed' => $row->tqa_completed ?? '',
+			], $this->msg( $messageKey )->params(
+				$this->msg( 'translationqa-followup-' . $type )->text(), $date
+			)->escaped() );
+		}
+		return $items === '' ? '' : Html::rawElement( 'section', [
+			'class' => 'mw-translationqa-action-history',
+		], Html::element( 'h2', [], $this->msg( 'translationqa-action-history-heading' )->text() ) .
+			Html::rawElement( 'ul', [ 'class' => 'mw-translationqa-action-history-list' ], $items ) );
+	}
+
+	private function formatTimestamp( string $timestamp ): string {
+		return $this->getLanguage()->userTimeAndDate( wfTimestamp( TS_MW, $timestamp ), $this->getUser() );
 	}
 
 	private function metadataItem( string $label, string $value ): string {
@@ -582,7 +703,8 @@ final class SpecialTranslationQA extends SpecialPage {
 		], $this->msg( 'translationqa-back' )->text() );
 		$navigation = $this->queue->navigation(
 			$this->getAuthority(), $detail->item->id, $filters['state'],
-			$filters['language'], $filters['group'], $filters['translator'], $filters['assessment']
+			$filters['language'], $filters['group'], $filters['translator'],
+			$filters['assessment'], $filters['followup']
 		);
 		if ( $navigation === null ) {
 			return $back;

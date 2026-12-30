@@ -1,0 +1,80 @@
+[
+	{
+		"name": "tqa_action",
+		"comment": "Reviewer follow-up claims, separate from independent assessments.",
+		"columns": [
+			{
+				"name": "tqa_item",
+				"comment": "Key to tqa_item.tqi_id.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqa_actor",
+				"comment": "Local actor ID of the reviewer claiming the follow-up.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqa_type",
+				"comment": "Follow-up type, either notify or outdate.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 16 }
+			},
+			{
+				"name": "tqa_original_revision",
+				"comment": "Exact translation revision reviewed by the actor.",
+				"type": "bigint",
+				"options": { "notnull": true, "unsigned": true }
+			},
+			{
+				"name": "tqa_successor_revision",
+				"comment": "Recorded FuzzyBot successor revision for an outdate action, if any.",
+				"type": "bigint",
+				"options": { "notnull": false, "unsigned": true }
+			},
+			{
+				"name": "tqa_state",
+				"comment": "Action state, pending, active, failed or withdrawn.",
+				"type": "binary",
+				"options": { "notnull": true, "length": 16 }
+			},
+			{
+				"name": "tqa_created",
+				"comment": "Time the action was claimed or reactivated.",
+				"type": "mwtimestamp",
+				"options": { "notnull": true }
+			},
+			{
+				"name": "tqa_completed",
+				"comment": "Time the external action succeeded.",
+				"type": "mwtimestamp",
+				"options": { "notnull": false }
+			},
+			{
+				"name": "tqa_withdrawn",
+				"comment": "Time the action was withdrawn, if applicable.",
+				"type": "mwtimestamp",
+				"options": { "notnull": false }
+			}
+		],
+		"pk": [ "tqa_item", "tqa_type" ],
+		"indexes": [
+			{
+				"name": "tqa_item_state",
+				"columns": [ "tqa_item", "tqa_state" ],
+				"unique": false
+			},
+			{
+				"name": "tqa_original_revision",
+				"columns": [ "tqa_original_revision" ],
+				"unique": false
+			},
+			{
+				"name": "tqa_successor_revision",
+				"columns": [ "tqa_successor_revision" ],
+				"unique": false
+			}
+		]
+	}
+]

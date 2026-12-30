@@ -3,29 +3,38 @@
 namespace MediaWiki\Extension\TranslationQA\Review;
 
 use InvalidArgumentException;
+use MediaWiki\Content\TextContent;
+use MediaWiki\Extension\Translate\MessageLoading\MessageHandle;
+use MediaWiki\Extension\Translate\SystemUsers\FuzzyBot;
 use MediaWiki\Extension\TranslationQA\Domain\Candidate;
 use MediaWiki\Extension\TranslationQA\Domain\ContextBuilder;
 use MediaWiki\Extension\TranslationQA\Domain\Exclusion;
+use MediaWiki\Extension\TranslationQA\Domain\ModelInput;
 use MediaWiki\Extension\TranslationQA\Domain\PreparedContext;
 use MediaWiki\Extension\TranslationQA\Domain\RevisionDiscovery;
 use MediaWiki\Extension\TranslationQA\Domain\Stage;
 use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
 use MediaWiki\Extension\TranslationQA\Evaluation\Severity;
 use MediaWiki\Extension\TranslationQA\Evaluation\Verdict;
+use MediaWiki\Extension\TranslationQA\Storage\ActionStore;
 use MediaWiki\Extension\TranslationQA\Storage\ScanStore;
 use MediaWiki\Page\PageIdentityValue;
+use MediaWiki\Page\PageStore;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Revision\RevisionLookup;
 use MediaWiki\Revision\RevisionRecord;
+use MediaWiki\Revision\SlotRecord;
+use MediaWiki\Title\Title;
 use MediaWiki\User\ActorStore;
 use MediaWiki\User\UserFactory;
 use Wikimedia\Rdbms\IConnectionProvider;
+use Wikimedia\Rdbms\IDatabase;
 use Wikimedia\Rdbms\IDBAccessObject;
 use Wikimedia\Rdbms\IReadableDatabase;
 use Wikimedia\Rdbms\RawSQLExpression;
 use Wikimedia\Rdbms\SelectQueryBuilder;
 
-/** Keep live and synthetic findings separate; human assessments are the only writes. */
+/** Keep synthetic findings separate and revalidate evidence before reviews and follow-ups. */
 final readonly class ReviewQueue {
 	public const RIGHT = 'translationqa-review';
 	public const STATES = [
@@ -44,10 +53,12 @@ final readonly class ReviewQueue {
 		private IConnectionProvider $connections,
 		private ActorStore $actors,
 		private UserFactory $users,
+		private PageStore $pages,
 		private RevisionDiscovery $reader,
 		private ContextBuilder $context,
 		private RevisionLookup $revisions,
 		private string $mode,
+		private ActionStore $actions,
 	) {
 		$this->live = $mode !== 'dry-run';
 	}
@@ -69,6 +80,7 @@ final readonly class ReviewQueue {
 		?int $before = null,
 		?string $translator = null,
 		HumanReviewFilter $assessment = HumanReviewFilter::UNREVIEWED,
+		FollowUpFilter $followup = FollowUpFilter::ALL,
 	): ?array {
 		if ( !$this->canReview( $viewer ) ) {
 			return null;
@@ -76,7 +88,7 @@ final readonly class ReviewQueue {
 		$this->validateFilters( $state, $language, $group, $translator, $before );
 
 		$db = $this->connections->getPrimaryDatabase();
-		$query = $this->filteredItemQuery( $db, $state, $language, $group, $translator, $assessment )
+		$query = $this->filteredItemQuery( $db, $state, $language, $group, $translator, $assessment, $followup )
 			->orderBy( 'tqi_id', SelectQueryBuilder::SORT_DESC )->limit( self::PAGE_SIZE + 1 );
 		if ( $before !== null ) {
 			$query->andWhere( $db->expr( 'tqi_id', '<', $before ) );
@@ -88,7 +100,7 @@ final readonly class ReviewQueue {
 			$next = (int)end( $rows )->tqi_id;
 		}
 		/** @var list<ReviewItem> $items */
-		$items = $rows ? $this->visibleItems( $db, $viewer, $rows ) : [];
+		$items = $this->filteredRows( $db, $viewer, $rows, $followup );
 		return [ 'items' => $items, 'next' => $next ];
 	}
 
@@ -108,16 +120,21 @@ final readonly class ReviewQueue {
 		?string $group = null,
 		?string $translator = null,
 		HumanReviewFilter $assessment = HumanReviewFilter::UNREVIEWED,
+		FollowUpFilter $followup = FollowUpFilter::ALL,
 	): ?array {
 		if ( !$this->canReview( $viewer ) || $id < 1 ) {
 			return null;
 		}
 		$this->validateFilters( $state, $language, $group, $translator );
 		$db = $this->connections->getPrimaryDatabase();
-		$newer = $this->navigationRows( $db, $state, $language, $group, $translator, $assessment, $id, true );
-		$older = $this->navigationRows( $db, $state, $language, $group, $translator, $assessment, $id, false );
-		$visibleNewer = $newer ? $this->visibleItems( $db, $viewer, $newer, firstOnly: true ) : [];
-		$visibleOlder = $older ? $this->visibleItems( $db, $viewer, $older, firstOnly: true ) : [];
+		$newer = $this->navigationRows(
+			$db, $state, $language, $group, $translator, $assessment, $followup, $id, true
+		);
+		$older = $this->navigationRows(
+			$db, $state, $language, $group, $translator, $assessment, $followup, $id, false
+		);
+		$visibleNewer = $this->filteredRows( $db, $viewer, $newer, $followup, true );
+		$visibleOlder = $this->filteredRows( $db, $viewer, $older, $followup, true );
 		return [
 			'previous' => $visibleNewer ? $visibleNewer[0]->id : null,
 			'next' => $visibleOlder ? $visibleOlder[0]->id : null,
@@ -165,10 +182,20 @@ final readonly class ReviewQueue {
 		?string $language,
 		?string $group,
 		?string $translator,
-		HumanReviewFilter $assessment
+		HumanReviewFilter $assessment,
+		FollowUpFilter $followup
 	): SelectQueryBuilder {
 		$query = $this->itemQuery( $db )->andWhere( [ 'tqi_state' => $state->value ] );
 		$this->addAssessmentFilter( $query, $assessment );
+		if ( $followup !== FollowUpFilter::ALL ) {
+			$effects = $query->newSubquery()->select( '1' )->from( 'tqa_action' )
+				->where( [ 'tqa_item = tqi_id', $db->expr( 'tqa_completed', '!=', null ) ] );
+			if ( $followup !== FollowUpFilter::NONE ) {
+				$effects->andWhere( [ 'tqa_type' => $followup->value ] );
+			}
+			$operator = $followup === FollowUpFilter::NONE ? 'NOT EXISTS' : 'EXISTS';
+			$query->andWhere( new RawSQLExpression( $operator . '(' . $effects->getSQL() . ')' ) );
+		}
 		if ( $translator !== null ) {
 			$query->join( 'revision', null, 'rev_id = tqi_translation_rev' )
 				->join( 'actor', null, 'actor_id = rev_actor' )
@@ -214,20 +241,81 @@ final readonly class ReviewQueue {
 		?string $group,
 		?string $translator,
 		HumanReviewFilter $assessment,
+		FollowUpFilter $followup,
 		int $id,
 		bool $newer
 	): array {
 		$operator = $newer ? '>' : '<';
 		$order = $newer ? SelectQueryBuilder::SORT_ASC : SelectQueryBuilder::SORT_DESC;
-		return iterator_to_array( $this->filteredItemQuery( $db, $state, $language, $group, $translator, $assessment )
+		return iterator_to_array( $this->filteredItemQuery(
+			$db, $state, $language, $group, $translator, $assessment, $followup
+		)
 			->andWhere( $db->expr( 'tqi_id', $operator, $id ) )
 			->orderBy( 'tqi_id', $order )->limit( self::NAVIGATION_WINDOW )
 			->caller( __METHOD__ )->fetchResultSet(), false );
 	}
 
+	/**
+	 * Only explicit history filters may show a validated FuzzyBot successor.
+	 * @param IReadableDatabase $db
+	 * @param Authority $viewer
+	 * @param list<\stdClass> $rows
+	 * @return list<ReviewItem>
+	 */
+	private function filteredRows(
+		IReadableDatabase $db, Authority $viewer, array $rows, FollowUpFilter $filter, bool $firstOnly = false
+	): array {
+		if ( !$rows ) {
+			return [];
+		}
+		if ( $filter !== FollowUpFilter::OUTDATE && $filter !== FollowUpFilter::NOTIFY ) {
+			/** @var list<ReviewItem> $visible */
+			$visible = $this->visibleItems( $db, $viewer, $rows, firstOnly: $firstOnly );
+			return $visible;
+		}
+		$items = [];
+		foreach ( $rows as $row ) {
+			$detail = $this->historyDetail( $viewer, (int)$row->tqi_id );
+			if ( !$detail && $filter === FollowUpFilter::NOTIFY ) {
+				$detail = $this->detail( $viewer, (int)$row->tqi_id );
+			}
+			if ( $detail ) {
+				$items[] = $detail->item;
+				if ( $firstOnly ) {
+					break;
+				}
+			}
+		}
+		return $items;
+	}
+
+	/** Read-only detail, never used for assessments, actions or translator access. */
+	public function historyDetail( Authority $viewer, int $id ): ?ReviewDetail {
+		if ( !$this->canReview( $viewer ) || $id < 1 ) {
+			return null;
+		}
+		$action = $this->actions->history( $id )['outdate'] ?? null;
+		return $action && $action->tqa_completed !== null
+			? $this->detailForSuccessor( $viewer, $id, (int)$action->tqa_successor_revision )
+			: null;
+	}
+
 	/** Return only a currently reviewable finding, without revealing why one is unavailable. */
 	public function detail( Authority $viewer, int $id ): ?ReviewDetail {
-		if ( !$this->canReview( $viewer ) || $id < 1 ) {
+		if ( !$this->canReview( $viewer ) ) {
+			return null;
+		}
+		$db = $this->connections->getPrimaryDatabase();
+		$actor = $this->actorId( $viewer, $db );
+		return $this->detailForViewer( $viewer, $id, $actor );
+	}
+
+	/**
+	 * Validate a finding for a viewer without requiring the review right.
+	 * The returned detail is for internal projection only.
+	 */
+	private function detailForViewer( Authority $viewer, int $id, ?int $actor = null ): ?ReviewDetail {
+		if ( $id < 1 ) {
 			return null;
 		}
 		$db = $this->connections->getPrimaryDatabase();
@@ -238,9 +326,122 @@ final readonly class ReviewQueue {
 		if ( !$row ) {
 			return null;
 		}
-		$actor = $this->actorId( $viewer, $db );
 		$result = $this->visibleItems( $db, $viewer, [ $row ], true, false, $actor )[0] ?? null;
 		return $result instanceof ReviewDetail ? $result : null;
+	}
+
+	/**
+	 * Validate the explicitly recorded FuzzyBot successor of an outdate action.
+	 * The original finding remains the source of the projected explanation.
+	 */
+	private function detailForSuccessor( Authority $viewer, int $id, int $revisionId ): ?ReviewDetail {
+		if ( $id < 1 || $revisionId < 1 ) {
+			return null;
+		}
+		$db = $this->connections->getPrimaryDatabase();
+		$row = $this->itemQuery( $db )->andWhere( [
+			'tqi_id' => $id,
+			'tqi_state' => array_map( static fn ( DecisionDisposition $state ) => $state->value, self::STATES ),
+		] )->caller( __METHOD__ )->fetchRow();
+		if ( !$row || (int)$row->tqi_translation_rev === $revisionId ) {
+			return null;
+		}
+		$page = $this->pages->getPageById( (int)$row->tqi_page, IDBAccessObject::READ_LATEST );
+		if ( !$page ) {
+			return null;
+		}
+		$original = $this->revisions->getRevisionById(
+			(int)$row->tqi_translation_rev, IDBAccessObject::READ_LATEST, $page
+		);
+		$successor = $this->revisions->getRevisionById( $revisionId, IDBAccessObject::READ_LATEST, $page );
+		if ( !$original || !$successor || $page->getLatest() !== $revisionId ||
+			$original->getPageId() !== (int)$row->tqi_page || $successor->getPageId() !== (int)$row->tqi_page ||
+			$original->getVisibility() !== 0 || $successor->getVisibility() !== 0 ||
+			$successor->getParentId() !== $original->getId()
+		) {
+			return null;
+		}
+		$author = $successor->getUser( RevisionRecord::FOR_PUBLIC );
+		$originalContent = $original->getContentOrThrow( SlotRecord::MAIN, RevisionRecord::FOR_PUBLIC );
+		$successorContent = $successor->getContentOrThrow( SlotRecord::MAIN, RevisionRecord::FOR_PUBLIC );
+		if ( !$author || $author->getName() !== FuzzyBot::getName() ||
+			!$originalContent instanceof TextContent || !$successorContent instanceof TextContent ||
+			MessageHandle::makeFuzzyString( $originalContent->getText() ) !== $successorContent->getText()
+		) {
+			return null;
+		}
+		$handle = new MessageHandle( Title::newFromPageIdentity( $page ) );
+		if ( $handle->getGroup()?->getId() !== $row->tqi_group ||
+			$handle->getGroup()?->getSourceLanguage() !== $row->tqi_source_lang ||
+			MessageHandle::hasFuzzyString( $originalContent->getText() )
+		) {
+			return null;
+		}
+
+		// Rebuild current source and documentation, but compare the original input
+		// and dependency IDs against every stored stage, including the translation.
+		$successorRow = clone $row;
+		$successorRow->tqi_translation_rev = $revisionId;
+		$successorRow->tqi_edit_timestamp = $successor->getTimestamp();
+		$current = $this->context->prepare( ScanStore::candidateFromRow( $successorRow ) );
+		if ( !$current instanceof PreparedContext ) {
+			return null;
+		}
+		$fields = $current->input->fields();
+		$input = new ModelInput(
+			$fields['sourceLanguage'], $fields['language'], $fields['source'],
+			$originalContent->getText(), $fields['documentation'] ?? null
+		);
+		$originalContext = new PreparedContext(
+			ScanStore::candidateFromRow( $row ), $input, $current->documentationRevisionId,
+			array_values( array_diff( $current->revisionIds, [ $revisionId ] ) )
+		);
+		$result = $this->visibleItems( $db, $viewer, [ $row ], true, false, null, $originalContext )[0] ?? null;
+		return $result instanceof ReviewDetail ? $result : null;
+	}
+
+	/** Revalidate the original evidence before any follow-up, including an editor launch. */
+	public function actionableDetail( Authority $viewer, int $id ): ?ReviewDetail {
+		$detail = $this->detail( $viewer, $id );
+		return $detail && $this->allowsActions( $viewer, $detail ) ? $detail : null;
+	}
+
+	/** Preflight for a detail already checked by the review queue. */
+	public function allowsActions( Authority $viewer, ReviewDetail $detail ): bool {
+		return $this->mode === 'live' && $this->canReview( $viewer ) &&
+			$viewer->getUser()->isRegistered() && $this->project( $detail ) !== null;
+	}
+
+	/** @internal Only call after TranslatorEligibility has verified an active share and viewer. */
+	public function safeFinding(
+		Authority $viewer, int $id, ?int $successorRevision = null
+	): ?TranslatorFinding {
+		if ( !$this->enabled || $this->mode !== 'live' ) {
+			return null;
+		}
+		$detail = $successorRevision === null
+			? $this->detailForViewer( $viewer, $id )
+			: $this->detailForSuccessor( $viewer, $id, $successorRevision );
+		return $detail ? $this->project( $detail ) : null;
+	}
+
+	private function project( ReviewDetail $detail ): ?TranslatorFinding {
+		if ( $detail->screening->verdict === Verdict::SOURCE || $detail->confirmation?->verdict === Verdict::SOURCE ) {
+			return null;
+		}
+		$stage = $detail->confirmation && $detail->confirmation->verdict !== Verdict::OK
+			? $detail->confirmation : $detail->screening;
+		if ( $stage->verdict === Verdict::OK || $stage->verdict === Verdict::SOURCE ||
+			$stage->reason === null || trim( $stage->reason ) === ''
+		) {
+			return null;
+		}
+		return new TranslatorFinding( $stage->verdict, $stage->reason );
+	}
+
+	private function actorId( Authority $viewer, IReadableDatabase $db ): ?int {
+		$user = $viewer->getUser();
+		return $user->isRegistered() ? $this->actors->findActorId( $user, $db ) : null;
 	}
 
 	/**
@@ -253,7 +454,8 @@ final readonly class ReviewQueue {
 		int $id,
 		HumanReviewVerdict $verdict,
 		?int $duration = null,
-		bool $backtranslated = false
+		bool $backtranslated = false,
+		?string $expected = null
 	): bool {
 		if ( $duration !== null && ( $duration < 0 || $duration > 2147483647 ) ) {
 			throw new InvalidArgumentException( 'Invalid assessment duration' );
@@ -262,20 +464,45 @@ final readonly class ReviewQueue {
 			return false;
 		}
 		$db = $this->connections->getPrimaryDatabase();
-		$key = [
-			'tqh_item' => $id,
-			'tqh_actor' => $this->actors->acquireActorId( $reviewer->getUser(), $db ),
-		];
-		$values = [
-			'tqh_verdict' => $verdict->value,
-			'tqh_timestamp' => $db->timestamp(),
-			'tqh_duration' => $duration,
-			'tqh_backtranslated' => $backtranslated,
-		];
-		$db->newInsertQueryBuilder()->insertInto( 'tqa_human_review' )->row( $key + $values )
-			->onDuplicateKeyUpdate()->uniqueIndexFields( array_keys( $key ) )
-			->set( $values )->caller( __METHOD__ )->execute();
-		return true;
+		return $db->doAtomicSection( __METHOD__, function ( IDatabase $db, string $caller ) use (
+			$id, $reviewer, $verdict, $expected, $duration, $backtranslated
+		): bool {
+			// Use the same lock order as ActionStore::claim, including for a first assessment.
+			$item = $db->newSelectQueryBuilder()->select( 'tqi_id' )->from( 'tqa_item' )
+				->where( [ 'tqi_id' => $id ] )->forUpdate()->caller( $caller )->fetchField();
+			if ( $item === false ) {
+				return false;
+			}
+			$actor = $this->actors->acquireActorId( $reviewer->getUser(), $db );
+			$key = [ 'tqh_item' => $id, 'tqh_actor' => $actor ];
+			$previous = $db->newSelectQueryBuilder()->select( 'tqh_verdict' )->from( 'tqa_human_review' )
+				->where( $key )->forUpdate()->caller( $caller )->fetchField();
+			if ( $expected !== null && $expected !== ( $previous === false ? 'none' : $previous ) ) {
+				return false;
+			}
+			if ( $expected !== null && $previous === $verdict->value ) {
+				return true;
+			}
+			$pending = $db->newSelectQueryBuilder()->select( '1' )->from( 'tqa_action' )
+				->where( [ 'tqa_item' => $id, 'tqa_actor' => $actor, 'tqa_state' => 'pending' ] )
+				->forUpdate()->caller( $caller )->fetchField();
+			if ( $pending !== false ) {
+				return false;
+			}
+			if ( $verdict === HumanReviewVerdict::INCORRECT ) {
+				$this->actions->withdraw( $id, $actor, time() );
+			}
+			$values = [
+				'tqh_verdict' => $verdict->value,
+				'tqh_timestamp' => $db->timestamp(),
+				'tqh_duration' => $duration,
+				'tqh_backtranslated' => $backtranslated,
+			];
+			$db->newInsertQueryBuilder()->insertInto( 'tqa_human_review' )->row( $key + $values )
+				->onDuplicateKeyUpdate()->uniqueIndexFields( array_keys( $key ) )
+				->set( $values )->caller( $caller )->execute();
+			return true;
+		}, IDatabase::ATOMIC_CANCELABLE );
 	}
 
 	/** Keep scan selection shared by the queue and direct lookups. */
@@ -297,7 +524,7 @@ final readonly class ReviewQueue {
 	 */
 	private function visibleItems(
 		IReadableDatabase $db, Authority $viewer, array $rows, bool $detail = false, bool $firstOnly = false,
-		?int $actor = null
+		?int $actor = null, ?PreparedContext $originalContext = null
 	): array {
 		$query = $db->newSelectQueryBuilder()->select( [
 			'tqm_item', 'tqm_stage', 'tqm_fingerprint', 'tqr_stage', 'tqr_id', 'tqr_scan',
@@ -310,7 +537,7 @@ final readonly class ReviewQueue {
 			if ( $actor !== null ) {
 				$query->leftJoin( 'tqa_human_review', null, [
 					'tqh_item = tqm_item', 'tqh_actor' => $actor,
-				] )->select( 'tqh_verdict' );
+				] )->select( [ 'tqh_verdict', 'tqh_timestamp' ] );
 			}
 		}
 		$members = $query->caller( __METHOD__ )->fetchResultSet();
@@ -347,10 +574,10 @@ final readonly class ReviewQueue {
 				continue;
 			}
 			$candidate = ScanStore::candidateFromRow( $row );
-			if ( $this->reader->recheck( $candidate ) instanceof Exclusion ) {
+			if ( !$originalContext && $this->reader->recheck( $candidate ) instanceof Exclusion ) {
 				continue;
 			}
-			$current = $this->context->prepare( $candidate );
+			$current = $originalContext ?? $this->context->prepare( $candidate );
 			if ( !$current instanceof PreparedContext ||
 				$current->documentationRevisionId !== ( $row->tqi_documentation_rev === null
 					? null : (int)$row->tqi_documentation_rev )
@@ -396,18 +623,14 @@ final readonly class ReviewQueue {
 			$items[] = new ReviewDetail(
 				$item, $current, $decisions[Stage::SCREENING->value],
 				$decisions[Stage::CONFIRMATION->value] ?? null,
-				$revision->getUser( RevisionRecord::FOR_PUBLIC )?->getName(),
+				$revision->getUser( RevisionRecord::FOR_PUBLIC ),
 				$revision->getParentId() ?: null,
-				$humanReview
+				$humanReview,
+				$stages[0]->tqh_timestamp ?? null
 			);
 		}
 
 		return $items;
-	}
-
-	private function actorId( Authority $viewer, IReadableDatabase $db ): ?int {
-		$user = $viewer->getUser();
-		return $user->isRegistered() ? $this->actors->findActorId( $user, $db ) : null;
 	}
 
 	/**
@@ -504,7 +727,8 @@ final readonly class ReviewQueue {
 		?DecisionDisposition $state = null,
 		?string $language = null,
 		?string $group = null,
-		?string $translator = null
+		?string $translator = null,
+		FollowUpFilter $followup = FollowUpFilter::ALL
 	): ?array {
 		if ( !$this->canReview( $viewer ) ) {
 			return null;
@@ -541,7 +765,7 @@ final readonly class ReviewQueue {
 		if ( $state !== null ) {
 			$filters = [ 'assessed' => HumanReviewFilter::REVIEWED, 'unassessed' => HumanReviewFilter::UNREVIEWED ];
 			foreach ( $filters as $key => $filter ) {
-				$query = $this->filteredItemQuery( $db, $state, $language, $group, $translator, $filter );
+				$query = $this->filteredItemQuery( $db, $state, $language, $group, $translator, $filter, $followup );
 				$result['progress'][$key] = $this->countSample( $db, $query );
 			}
 		}

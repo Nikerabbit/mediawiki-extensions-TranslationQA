@@ -21,6 +21,33 @@
 	color: var(--color-subtle, #54595d);
 }
 
+.mw-translationqa-action-history {
+	margin-block: 1em;
+}
+
+.mw-translationqa-action-history h2 {
+	font-size: 1.1em;
+	margin-block: 0.5em 0.25em;
+}
+
+.mw-translationqa-action-history-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.mw-translationqa-action-history-item {
+	margin-block: 0.25em;
+}
+
+.mw-translationqa-action-state-pending {
+	color: var(--color-warning, #ac6600);
+}
+
+.mw-translationqa-action-state-withdrawn {
+	color: var(--color-subtle, #54595d);
+}
+
 .mw-translationqa-diff {
 	margin-block: 0.5em 1em;
 	max-width: 100%;

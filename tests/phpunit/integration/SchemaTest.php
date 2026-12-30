@@ -23,6 +23,7 @@ class SchemaTest extends MediaWikiIntegrationTestCase {
 			'tqa_decision',
 			'tqa_request_revision',
 			'tqa_human_review',
+			'tqa_action',
 		] as $table ) {
 			$this->assertTrue( $this->getDb()->tableExists( $table ), $table );
 		}
@@ -68,6 +69,19 @@ class SchemaTest extends MediaWikiIntegrationTestCase {
 		];
 		$this->insert( 'tqa_human_review', [ $humanReview ] );
 		$this->assertDuplicateRejected( 'tqa_human_review', $humanReview );
+
+		$action = [
+			'tqa_item' => 1,
+			'tqa_actor' => 1,
+			'tqa_type' => 'outdate',
+			'tqa_original_revision' => 21,
+			'tqa_successor_revision' => null,
+			'tqa_state' => 'active',
+			'tqa_created' => $this->getDb()->timestamp( self::START ),
+			'tqa_withdrawn' => null,
+		];
+		$this->insert( 'tqa_action', [ $action ] );
+		$this->assertDuplicateRejected( 'tqa_action', $action );
 
 		$dependency = [ 'tqrr_request' => 1, 'tqrr_revision' => 21 ];
 		$this->insert( 'tqa_request_revision', [ $dependency ] );

@@ -5,6 +5,13 @@
 	min-width: 0;
 }
 
+.mw-translationqa-assess fieldset {
+	border: 0;
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+}
+
 .mw-translationqa-assess legend {
 	font-weight: bold;
 }
@@ -14,22 +21,37 @@
 	margin: 0 0 0.5em;
 }
 
-.mw-translationqa-assess-buttons {
-	display: flex;
-	flex-wrap: wrap;
+.mw-translationqa-assess-options,
+.mw-translationqa-followup-options {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 12em), 1fr));
 	gap: 0.5em;
 }
 
-.mw-translationqa-assess .mw-translationqa-assess-button {
-	display: inline-flex;
-	flex-direction: column;
-	align-items: flex-start;
-	height: auto;
-	padding-block: 0.3em;
-	max-width: 100%;
+.mw-translationqa-assess-button,
+.mw-translationqa-followup-choice {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	column-gap: 0.5em;
+	align-content: start;
+	padding: 0.6em;
+	cursor: pointer;
 	overflow-wrap: anywhere;
-	white-space: normal;
-	text-align: start;
+}
+
+.mw-translationqa-assess-button {
+	border: 1px solid var(--border-color-base, #a2a9b1);
+	border-radius: 2px;
+}
+
+.mw-translationqa-assess [hidden] {
+	display: none;
+}
+
+.mw-translationqa-assess-button input,
+.mw-translationqa-followup-choice input {
+	grid-row: span 3;
+	margin: 0.25em 0 0;
 }
 
 .mw-translationqa-assess-button span {
@@ -37,7 +59,7 @@
 	font-weight: normal;
 }
 
-.mw-translationqa-assess-button[aria-pressed='true'] {
+.mw-translationqa-assess-button.is-selected {
 	border-color: var(--border-color-progressive, #36c);
 	box-shadow: inset 0 0 0 1px var(--border-color-progressive, #36c);
 }
@@ -46,7 +68,38 @@
 	font-weight: bold;
 }
 
+.mw-translationqa-assess-previous-time,
+.mw-translationqa-followup-note {
+	color: var(--color-subtle, #54595d);
+	font-size: 0.9em;
+	margin-block: 0.5em;
+}
+
+.mw-translationqa-assess .mw-translationqa-followup {
+	border-block-start: 1px solid var(--border-color-subtle, #a2a9b1);
+	margin-block-start: 1em;
+	padding-block-start: 0.75em;
+}
+
+.mw-translationqa-followup-choice span {
+	color: var(--color-subtle, #54595d);
+	font-size: 0.9em;
+}
+
+.mw-translationqa-editor-fallback {
+	display: inline-block;
+	margin-block-start: 0.5em;
+}
+
+.mw-translationqa-assess > [data-assessment-submit] {
+	margin-block-start: 1em;
+}
+
 .mw-translationqa-assess-status:not(:empty) {
 	color: var(--color-error, #b32424);
 	margin-block: 0.5em 0;
+}
+
+.mw-translationqa-assess-status.is-success {
+	color: var(--color-success, #14866d);
 }

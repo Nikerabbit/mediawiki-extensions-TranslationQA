@@ -116,6 +116,15 @@ jobs:
           path: mediawiki/extensions/Translate
           persist-credentials: false
 
+      - name: Check out optional Echo interfaces for Phan
+        if: matrix.db == 'sqlite'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: wikimedia/mediawiki-extensions-Echo
+          ref: master
+          path: mediawiki/extensions/Echo
+          persist-credentials: false
+
       - name: Check out TranslationQA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

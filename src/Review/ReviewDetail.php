@@ -3,6 +3,7 @@
 namespace MediaWiki\Extension\TranslationQA\Review;
 
 use MediaWiki\Extension\TranslationQA\Domain\PreparedContext;
+use MediaWiki\User\UserIdentity;
 
 /** Do not cache the validated input or decisions across requests or viewers. */
 final readonly class ReviewDetail {
@@ -11,9 +12,10 @@ final readonly class ReviewDetail {
 		public PreparedContext $context,
 		public ReviewStage $screening,
 		public ?ReviewStage $confirmation,
-		public ?string $author,
+		public ?UserIdentity $author,
 		public ?int $parentId,
 		public ?HumanReviewVerdict $humanReview,
+		public ?string $humanReviewTimestamp = null,
 	) {
 	}
 }
