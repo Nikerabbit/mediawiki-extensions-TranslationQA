@@ -20,7 +20,7 @@ final readonly class PreparedContext {
 		Candidate $candidate,
 		public ModelInput $input,
 		public ?int $documentationRevisionId = null,
-		array $references = [],
+		public array $references = [],
 		public ?string $omissionCode = null,
 	) {
 		$fields = $input->fields();

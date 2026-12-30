@@ -402,9 +402,17 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertNull( $this->queue()->actionableDetail( $this->viewer(), $id ) );
 	}
 
-	public function testOutdateApiAndReadOnlyHistory(): void {
+	public static function provideOutdateDocumentation(): array {
+		return [
+			'with documentation' => [ 'Synthetic documentation' ],
+			'without documentation' => [ null ],
+		];
+	}
+
+	/** @dataProvider provideOutdateDocumentation */
+	public function testOutdateApiAndReadOnlyHistory( ?string $documentation ): void {
 		$this->enableReviewer();
-		$this->seed( [ 'fi' ], 'live' );
+		$this->seed( [ 'fi' ], 'live', options: [ 'documentation' => $documentation ] );
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
 		$id = array_key_first( $this->contexts['fi'] );
 		$user = $this->getTestSysop()->getUser();
@@ -421,6 +429,11 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$api->execute();
 		$this->assertSame( 'success', $api->getResult()->getResultData()['translationqa-assess']['status'] );
 		$this->assertNull( $this->queue()->detail( $user, $id ) );
+		$action = $this->getServiceContainer()->getService( 'TranslationQA.ActionStore' )->history( $id );
+		$this->assertSame(
+			[ 'category' => 'syntax', 'explanation' => 'Private reason' ],
+			$this->translatorNotice( $user, (int)$action['outdate']->tqa_successor_revision )
+		);
 		$page = $this->specialPage( [
 			'item' => (string)$id, 'assessment' => 'reviewed', 'followup' => 'outdate',
 		] );

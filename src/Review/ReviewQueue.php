@@ -394,7 +394,7 @@ final readonly class ReviewQueue {
 		);
 		$originalContext = new PreparedContext(
 			ScanStore::candidateFromRow( $row ), $input, $current->documentationRevisionId,
-			array_values( array_diff( $current->revisionIds, [ $revisionId ] ) )
+			$current->references, $current->omissionCode
 		);
 		$result = $this->visibleItems( $db, $viewer, [ $row ], true, false, null, $originalContext )[0] ?? null;
 		return $result instanceof ReviewDetail ? $result : null;
