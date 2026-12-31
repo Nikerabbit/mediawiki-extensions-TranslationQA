@@ -4,7 +4,6 @@ declare( strict_types = 1 );
 namespace MediaWiki\Extension\TranslationQA\Review;
 
 use MediaWiki\Extension\Notifications\Formatters\EchoEventPresentationModel;
-use MediaWiki\Extension\Translate\Utilities\Utilities;
 use MediaWiki\SpecialPage\SpecialPage;
 
 final class EchoNotificationPresentationModel extends EchoEventPresentationModel {
@@ -27,25 +26,17 @@ final class EchoNotificationPresentationModel extends EchoEventPresentationModel
 
 	/** @inheritDoc */
 	public function getHeaderMessage() {
-		return $this->message( 'translationqa-notification-header' );
+		return $this->msg( 'translationqa-notification-header' )
+			->plaintextParams( $this->event->getExtraParam( 'message' ) );
 	}
 
 	/** @inheritDoc */
 	public function getCompactHeaderMessage() {
-		return $this->message( 'translationqa-notification-header' );
+		return $this->getHeaderMessage();
 	}
 
 	/** @inheritDoc */
 	public function getBodyMessage() {
-		return $this->message( 'translationqa-notification-body' );
-	}
-
-	/** Localize the category and language for the recipient. */
-	private function message( string $key ): \MediaWiki\Message\Message {
-		$category = $this->event->getExtraParam( 'category' );
-		$language = $this->event->getExtraParam( 'language' );
-		$categoryMessage = $this->msg( 'translationqa-verdict-' . $category );
-		$languageName = Utilities::getLanguageName( $language, $this->language->getCode() );
-		return $this->msg( $key )->params( $categoryMessage, $languageName );
+		return $this->msg( 'translationqa-notification-body' );
 	}
 }

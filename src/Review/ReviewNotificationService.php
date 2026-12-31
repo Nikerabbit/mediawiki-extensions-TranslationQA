@@ -6,6 +6,7 @@ namespace MediaWiki\Extension\TranslationQA\Review;
 use MediaWiki\Extension\Translate\MessageLoading\MessageHandle;
 use MediaWiki\Extension\TranslationQA\Evaluation\Verdict;
 use MediaWiki\Extension\TranslationQA\Storage\ActionStore;
+use MediaWiki\Logger\LoggerFactory;
 use MediaWiki\Notification\NotificationService;
 use MediaWiki\Notification\RecipientSet;
 use MediaWiki\Permissions\Authority;
@@ -59,8 +60,7 @@ final readonly class ReviewNotificationService {
 
 	/**
 	 * Claim notification once, then dispatch only after the claim transaction commits.
-	 * A deferred dispatch is reported as PENDING; ACCEPTED means Echo's service
-	 * accepted the request, not that user preferences allowed delivery.
+	 * ACCEPTED means scheduled or dispatched. Delivery depends on Echo preferences.
 	 */
 	public function notify( Authority $viewer, ReviewDetail $detail ): NotificationStatus {
 		if ( !$this->isAvailable() ) {
@@ -105,17 +105,26 @@ final readonly class ReviewNotificationService {
 		}
 
 		$item = $current->item->id;
-		$status = NotificationStatus::PENDING;
+		$status = NotificationStatus::ACCEPTED;
 		$db->onTransactionCommitOrIdle( function () use ( $notification, $item, $author, $actorId, &$status ): void {
 			try {
 				$this->notifications->notify( $notification, new RecipientSet( [ $author ] ) );
 				$completed = $this->actions->complete(
 					$item, $actorId, ReviewActionType::NOTIFY, time()
 				);
-				$status = $completed ? NotificationStatus::ACCEPTED : NotificationStatus::PENDING;
-			} catch ( \Throwable ) {
+				if ( !$completed ) {
+					$status = NotificationStatus::PENDING;
+					LoggerFactory::getInstance( 'TranslationQA' )->warning(
+						'Could not record notification completion for item {item}', [ 'item' => $item ]
+					);
+				}
+			} catch ( \Throwable $e ) {
 				// The service may have dispatched before throwing; leave pending for reconciliation.
 				$status = NotificationStatus::PENDING;
+				LoggerFactory::getInstance( 'TranslationQA' )->error(
+					'Notification processing failed for item {item} ({errorClass})',
+					[ 'item' => $item, 'errorClass' => get_class( $e ) ]
+				);
 			}
 		}, __METHOD__ );
 		return $status;

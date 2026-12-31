@@ -397,9 +397,17 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		}
 		$this->assertStringContainsString( 'data-followup-choice="notify"', $html );
 		$this->assertStringContainsString( 'Only the original translator', $html );
-		$api->execute();
-		$result = $api->getResult()->getResultData()['translationqa-assess'];
-		$this->assertSame( 'accepted', $result['status'] );
+		$db = $this->getDb();
+		$db->startAtomic( __METHOD__ );
+		try {
+			$api->execute();
+			$result = $api->getResult()->getResultData()['translationqa-assess'];
+			$this->assertSame( 'accepted', $result['status'] );
+			$this->assertTrue( $result['success'] );
+			$this->assertSame( 'pending', $actions->history( $id )['notify']->tqa_state );
+		} finally {
+			$db->endAtomic( __METHOD__ );
+		}
 		$this->assertSame( 'active', $actions->history( $id )['notify']->tqa_state );
 		$params['expected'] = 'unsure';
 		$this->assertAssessmentFailure( $this->assessmentApi( $params, $reviewer ) );
