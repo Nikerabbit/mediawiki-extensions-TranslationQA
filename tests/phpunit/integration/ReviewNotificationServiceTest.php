@@ -37,13 +37,12 @@ class ReviewNotificationServiceTest extends MediaWikiIntegrationTestCase {
 		);
 	}
 
-	public function testSkipsSelfAndUnavailableAuthors(): void {
+	public function testSkipsUnavailableAuthors(): void {
 		$notifications = $this->createMock( NotificationService::class );
 		$notifications->expects( $this->never() )->method( 'notify' );
 		$service = $this->service( $notifications, true );
 		$author = $this->user( 1, 'Author' );
 
-		$this->assertFalse( $service->canNotify( $this->detail( $author ), $author ) );
 		$this->assertFalse( $service->canNotify( $this->detail( null ), $this->user( 2, 'Reviewer' ) ) );
 		$this->assertSame( NotificationStatus::SKIPPED, $service->notify(
 			$this->getTestUser()->getUser(), $this->detail( $author )

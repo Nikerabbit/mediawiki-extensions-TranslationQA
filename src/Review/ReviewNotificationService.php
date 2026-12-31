@@ -8,7 +8,6 @@ use MediaWiki\Extension\TranslationQA\Evaluation\Verdict;
 use MediaWiki\Extension\TranslationQA\Storage\ActionStore;
 use MediaWiki\Notification\NotificationService;
 use MediaWiki\Notification\RecipientSet;
-use MediaWiki\Notification\Types\WikiNotification;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Title\Title;
 use MediaWiki\User\ActorStore;
@@ -43,7 +42,7 @@ final readonly class ReviewNotificationService {
 			return false;
 		}
 		$author = $detail->author;
-		if ( !$actor->isRegistered() || !$author || !$author->isRegistered() || $author->equals( $actor ) ) {
+		if ( !$actor->isRegistered() || !$author || !$author->isRegistered() ) {
 			return false;
 		}
 		if ( $detail->screening->verdict === Verdict::OK ||
@@ -83,10 +82,8 @@ final readonly class ReviewNotificationService {
 		$db = $this->connections->getPrimaryDatabase();
 		$actorId = $this->actors->acquireActorId( $actor, $db );
 		$handle = new MessageHandle( Title::newFromPageIdentity( $current->item->page ) );
-		$notification = new WikiNotification(
-			self::NOTIFICATION_TYPE,
+		$notification = new ReviewNotification(
 			$current->item->page,
-			$actor,
 			[
 				'item' => $current->item->id,
 				'revision' => $current->item->candidate->edit->revisionId,

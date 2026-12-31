@@ -32,7 +32,9 @@ use MediaWiki\Extension\TranslationQA\Storage\ScanStore;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\Http\HttpRequestFactory;
 use MediaWiki\MainConfigNames;
+use MediaWiki\Notification\AgentAware;
 use MediaWiki\Notification\NotificationService;
+use MediaWiki\Notification\TitleAware;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Request\FauxRequest;
 use MediaWiki\Revision\RevisionRecord;
@@ -349,7 +351,10 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$notifications = $this->createMock( NotificationService::class );
 		$sent = [];
 		$notifications->expects( $this->once() )->method( 'notify' )->willReturnCallback(
-			static function ( $notification, $recipients ) use ( &$sent ) {
+			function ( $notification, $recipients ) use ( &$sent ) {
+				$this->assertNotInstanceOf( AgentAware::class, $notification );
+				$this->assertInstanceOf( TitleAware::class, $notification );
+				$this->assertSame( $this->edits['fi']->getPageId(), $notification->getTitle()->getId() );
 				$sent = [ $notification->getProperties(), $recipients->getRecipients() ];
 			}
 		);
@@ -362,17 +367,19 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( 'claimed', $service->notify( $viewer, $detail )->value );
 		$this->assertSame( [ 'item', 'revision', 'group', 'language', 'message', 'category' ], array_keys( $sent[0] ) );
 		$this->assertSame( $this->edits['fi']->getId(), $sent[0]['revision'] );
+		$actor = $services->getActorStore()->findActorId( $viewer->getUser(), $this->getDb() );
+		$this->assertSame( $actor, (int)$actions->activeForItem( $id )[0]->tqa_actor );
 		$this->assertCount( 1, $sent[1] );
 		$this->assertTrue( $author->equals( $sent[1][0] ) );
 	}
 
-	public function testOptionalEchoAssessmentApi(): void {
+	public function testOptionalEchoAssessmentApiForOwnTranslation(): void {
 		$this->enableReviewer();
-		$author = $this->getTestUser()->getUser();
+		$author = $this->getTestUser( [ 'sysop' ] )->getUser();
 		$this->seed( [ 'fi' ], 'live', options: [ 'authors' => [ 'fi' => $author ] ] );
 		$this->record( Stage::SCREENING, [ 'fi' => 'meaning' ] );
 		$id = array_key_first( $this->contexts['fi'] );
-		$reviewer = $this->getTestSysop()->getUser();
+		$reviewer = $author;
 		$params = [ 'item' => (string)$id, 'verdict' => 'unsure', 'expected' => 'none', 'followup' => 'notify' ];
 		$api = $this->assessmentApi( $params, $reviewer );
 		$actions = $this->getServiceContainer()->getService( 'TranslationQA.ActionStore' );
