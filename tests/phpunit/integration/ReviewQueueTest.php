@@ -537,8 +537,9 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( [ 'mode' => 'live', 'status' => 'no-run' ], $summary );
 	}
 
-	public function testSummaryUsesBoundedCounts(): void {
+	public function testSummaryCountsBeyondPreviousLimit(): void {
 		$this->seed( [ 'fi' ] );
+		$initial = $this->queue()->summary( $this->viewer() )['counts']['awaiting-screening']['count'];
 		$time = $this->getDb()->timestamp( self::NOW );
 		$rows = [];
 		for ( $index = 0; $index < 1001; $index++ ) {
@@ -559,8 +560,8 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 			->caller( __METHOD__ )->execute();
 
 		$count = $this->queue()->summary( $this->viewer() )['counts']['awaiting-screening'];
-		$this->assertSame( 1000, $count['count'] );
-		$this->assertTrue( $count['capped'] );
+		$this->assertSame( $initial + 1001, $count['count'] );
+		$this->assertFalse( $count['capped'] );
 	}
 
 	public function testDryRunDecisionsAreNeverListed(): void {
@@ -1088,8 +1089,9 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$html = $page->getOutput()->getHTML();
 		$this->assertStringContainsString( 'Message/sv', $html );
 		$this->assertStringNotContainsString( 'Message/fi', $html );
-		$this->assertStringContainsString( '1 assessed', $html );
-		$this->assertStringContainsString( '1 unassessed in this filtered list', $html );
+		$this->assertStringNotContainsString( 'unassessed in this filtered list', $html );
+		$this->assertStringContainsString( '2 high-severity findings', $html );
+		$this->assertStringContainsString( '2 screened translations', $html );
 		$this->assertStringContainsString( 'value="unreviewed" selected', $html );
 		$this->assertStringContainsString( 'assessment=unreviewed', $html );
 		$this->assertStringContainsString( '<option value="correct">High priority</option>', $html );

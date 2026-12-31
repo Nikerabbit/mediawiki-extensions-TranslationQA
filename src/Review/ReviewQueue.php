@@ -654,8 +654,9 @@ final readonly class ReviewQueue {
 	}
 
 	/**
-	 * Return bounded operational totals for the configured scan, without reading
-	 * decisions, request bodies or per-item freshness state.
+	 * Return operational totals for the configured scan, without reading
+	 * decisions, request bodies or per-item freshness state. Filtered progress
+	 * counts are bounded.
 	 * @return array{
 	 * 	mode:string,
 	 * 	status:'no-run'|'ready',
@@ -683,19 +684,19 @@ final readonly class ReviewQueue {
 			return [ 'mode' => $this->mode, 'status' => 'no-run' ];
 		}
 		$scanId = (int)$scan;
-		$awaiting = $this->boundedCount( $db, $scanId, [ 'ready', 'awaiting' ] );
+		$awaiting = $this->exactCount( $db, $scanId, [ 'ready', 'awaiting' ] );
 		$evaluatedStates = array_column( DecisionDisposition::cases(), 'value' );
-		$evaluated = $this->boundedCount( $db, $scanId, $evaluatedStates );
+		$evaluated = $this->exactCount( $db, $scanId, $evaluatedStates );
 		$counts = [
 			'awaiting-screening' => $awaiting,
 			'evaluated' => $evaluated,
-			'high-awaiting-confirmation' => $this->boundedCount(
+			'high-awaiting-confirmation' => $this->exactCount(
 				$db, $scanId, [ DecisionDisposition::NEEDS_CONFIRMATION->value, DecisionDisposition::CANDIDATE->value ]
 			),
-			'low-severity' => $this->boundedCount(
+			'low-severity' => $this->exactCount(
 				$db, $scanId, [ DecisionDisposition::LOW_ISSUE->value ]
 			),
-			'source-issues' => $this->boundedCount(
+			'source-issues' => $this->exactCount(
 				$db, $scanId, [ DecisionDisposition::SOURCE_ISSUE->value ]
 			),
 		];
@@ -710,11 +711,12 @@ final readonly class ReviewQueue {
 		return $result;
 	}
 
-	/** Count only a bounded set of indexed item IDs so a large queue stays cheap. */
-	private function boundedCount( IReadableDatabase $db, int $scan, array $states ): array {
-		$ids = $db->newSelectQueryBuilder()->select( 'tqi_id' )->from( 'tqa_item' )
-			->where( [ 'tqi_scan' => $scan, 'tqi_state' => $states ] );
-		return $this->countSample( $db, $ids );
+	/** Count all matching items using the scan and state index. */
+	private function exactCount( IReadableDatabase $db, int $scan, array $states ): array {
+		$count = (int)$db->newSelectQueryBuilder()->select( 'COUNT(*)' )->from( 'tqa_item' )
+			->where( [ 'tqi_scan' => $scan, 'tqi_state' => $states ] )
+			->caller( __METHOD__ )->fetchField();
+		return [ 'count' => $count, 'capped' => false ];
 	}
 
 	private function countSample( IReadableDatabase $db, SelectQueryBuilder $ids ): array {

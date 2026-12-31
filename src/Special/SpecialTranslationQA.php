@@ -179,7 +179,7 @@ final class SpecialTranslationQA extends SpecialPage {
 	 */
 	private function renderQueue( array $filters, array $result ): string {
 		$html = $this->notice();
-		$html .= $this->renderSummary( $filters );
+		$html .= $this->renderSummary();
 		$html .= $this->filterForm( $filters );
 		if ( $result['items'] ) {
 			$html .= Html::rawElement(
@@ -205,12 +205,9 @@ final class SpecialTranslationQA extends SpecialPage {
 		return $html;
 	}
 
-	private function renderSummary( array $filters ): string {
+	private function renderSummary(): string {
 		try {
-			$summary = $this->queue->summary(
-				$this->getAuthority(), $filters['state'], $filters['language'],
-				$filters['group'], $filters['translator'], $filters['followup']
-			);
+			$summary = $this->queue->summary( $this->getAuthority() );
 		} catch ( Throwable ) {
 			return '';
 		}
@@ -234,7 +231,7 @@ final class SpecialTranslationQA extends SpecialPage {
 			], $html );
 		}
 		$counts = $summary['counts'];
-		$hasCounts = array_filter( $counts, static fn ( array $count ) => $count['count'] > 0 || $count['capped'] );
+		$hasCounts = array_filter( $counts, static fn ( array $count ) => $count['count'] > 0 );
 		if ( !$hasCounts ) {
 			$html .= Html::element( 'p', [], $this->msg( 'translationqa-summary-empty-scan' )->text() );
 		}
@@ -247,33 +244,15 @@ final class SpecialTranslationQA extends SpecialPage {
 			'source-issues',
 		] as $name ) {
 			$count = $counts[$name];
-			$value = $this->getLanguage()->formatNum( $count['count'] );
-			if ( $count['capped'] ) {
-				$value = $this->msg( 'translationqa-summary-at-least' )->params( $value )->text();
-			}
-			$list .= Html::rawElement(
-				'li', [], Html::element( 'b', [], $value ) . ' ' .
-				Html::element( 'span', [], $this->msg( 'translationqa-summary-' . $name )->text() )
+			$number = $this->getLanguage()->formatNum( $count['count'] );
+			$list .= Html::element(
+				'li', [], $this->msg( 'translationqa-summary-' . $name )->params( $number )->text()
 			);
 		}
 		$html .= Html::rawElement( 'ul', [], $list );
 		$html .= Html::element( 'p', [
 			'class' => 'mw-translationqa-summary-note',
 		], $this->msg( 'translationqa-summary-independent' )->text() );
-		if ( isset( $summary['progress'] ) ) {
-			$progress = [];
-			foreach ( [ 'assessed', 'unassessed' ] as $name ) {
-				$count = $summary['progress'][$name];
-				$value = $this->getLanguage()->formatNum( $count['count'] );
-				if ( $count['capped'] ) {
-					$value = $this->msg( 'translationqa-summary-at-least' )->params( $value )->text();
-				}
-				$progress[] = $this->msg( 'translationqa-progress-' . $name )->params( $value )->text();
-			}
-			$html .= Html::element(
-				'p', [ 'class' => 'mw-translationqa-summary-progress' ], implode( ' · ', $progress )
-			);
-		}
 		return Html::rawElement( 'section', [
 			'class' => 'mw-translationqa-summary',
 			'aria-label' => $this->msg( 'translationqa-summary-heading' )->text(),
