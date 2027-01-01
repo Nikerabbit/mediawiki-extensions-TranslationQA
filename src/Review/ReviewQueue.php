@@ -74,21 +74,24 @@ final readonly class ReviewQueue {
 	 */
 	public function page(
 		Authority $viewer,
-		DecisionDisposition $state = DecisionDisposition::NEEDS_CONFIRMATION,
+		?DecisionDisposition $state = DecisionDisposition::NEEDS_CONFIRMATION,
 		?string $language = null,
 		?string $group = null,
 		?int $before = null,
 		?string $translator = null,
 		HumanReviewFilter $assessment = HumanReviewFilter::UNREVIEWED,
 		FollowUpFilter $followup = FollowUpFilter::ALL,
+		?Verdict $verdict = null,
 	): ?array {
 		if ( !$this->canReview( $viewer ) ) {
 			return null;
 		}
-		$this->validateFilters( $state, $language, $group, $translator, $before );
+		$this->validateFilters( $state, $language, $group, $translator, $before, $verdict );
 
 		$db = $this->connections->getPrimaryDatabase();
-		$query = $this->filteredItemQuery( $db, $state, $language, $group, $translator, $assessment, $followup )
+		$query = $this->filteredItemQuery(
+			$db, $state, $language, $group, $translator, $assessment, $followup, $verdict
+		)
 			->orderBy( 'tqi_id', SelectQueryBuilder::SORT_DESC )->limit( self::PAGE_SIZE + 1 );
 		if ( $before !== null ) {
 			$query->andWhere( $db->expr( 'tqi_id', '<', $before ) );
@@ -115,23 +118,24 @@ final readonly class ReviewQueue {
 	public function navigation(
 		Authority $viewer,
 		int $id,
-		DecisionDisposition $state = DecisionDisposition::NEEDS_CONFIRMATION,
+		?DecisionDisposition $state = DecisionDisposition::NEEDS_CONFIRMATION,
 		?string $language = null,
 		?string $group = null,
 		?string $translator = null,
 		HumanReviewFilter $assessment = HumanReviewFilter::UNREVIEWED,
 		FollowUpFilter $followup = FollowUpFilter::ALL,
+		?Verdict $verdict = null,
 	): ?array {
 		if ( !$this->canReview( $viewer ) || $id < 1 ) {
 			return null;
 		}
-		$this->validateFilters( $state, $language, $group, $translator );
+		$this->validateFilters( $state, $language, $group, $translator, verdict: $verdict );
 		$db = $this->connections->getPrimaryDatabase();
 		$newer = $this->navigationRows(
-			$db, $state, $language, $group, $translator, $assessment, $followup, $id, true
+			$db, $state, $language, $group, $translator, $assessment, $followup, $verdict, $id, true
 		);
 		$older = $this->navigationRows(
-			$db, $state, $language, $group, $translator, $assessment, $followup, $id, false
+			$db, $state, $language, $group, $translator, $assessment, $followup, $verdict, $id, false
 		);
 		$visibleNewer = $this->filteredRows( $db, $viewer, $newer, $followup, true );
 		$visibleOlder = $this->filteredRows( $db, $viewer, $older, $followup, true );
@@ -161,16 +165,18 @@ final readonly class ReviewQueue {
 	}
 
 	private function validateFilters(
-		DecisionDisposition $state,
+		?DecisionDisposition $state,
 		?string $language,
 		?string $group,
 		?string $translator,
-		?int $before = null
+		?int $before = null,
+		?Verdict $verdict = null
 	): void {
-		if ( !in_array( $state, self::STATES, true ) || ( $before !== null && $before < 1 ) ||
+		if ( ( $state !== null && !in_array( $state, self::STATES, true ) ) ||
+			( $before !== null && $before < 1 ) ||
 			( $language !== null && ( $language === '' || strlen( $language ) > Candidate::LANGUAGE_BYTES ) ) ||
 			( $group !== null && ( $group === '' || strlen( $group ) > Candidate::GROUP_BYTES ) ) ||
-			( $translator !== null && $translator === '' )
+			( $translator !== null && $translator === '' ) || $verdict === Verdict::OK
 		) {
 			throw new InvalidArgumentException( 'Invalid review filter' );
 		}
@@ -178,18 +184,22 @@ final readonly class ReviewQueue {
 
 	private function filteredItemQuery(
 		IReadableDatabase $db,
-		DecisionDisposition $state,
+		?DecisionDisposition $state,
 		?string $language,
 		?string $group,
 		?string $translator,
 		HumanReviewFilter $assessment,
-		FollowUpFilter $followup
+		FollowUpFilter $followup,
+		?Verdict $verdict = null
 	): SelectQueryBuilder {
-		$states = $state === DecisionDisposition::NEEDS_CONFIRMATION
-			? [ $state->value, DecisionDisposition::CANDIDATE->value ]
-			: [ $state->value ];
+		$states = match ( $state ) {
+			null => array_map( static fn ( DecisionDisposition $state ) => $state->value, self::STATES ),
+			DecisionDisposition::NEEDS_CONFIRMATION => [ $state->value, DecisionDisposition::CANDIDATE->value ],
+			default => [ $state->value ],
+		};
 		$query = $this->itemQuery( $db )->andWhere( [ 'tqi_state' => $states ] );
 		$this->addAssessmentFilter( $query, $assessment );
+		$this->addVerdictFilter( $query, $verdict );
 		if ( $followup !== FollowUpFilter::ALL ) {
 			$effects = $query->newSubquery()->select( '1' )->from( 'tqa_action' )
 				->where( [ 'tqa_item = tqi_id', $db->expr( 'tqa_completed', '!=', null ) ] );
@@ -217,6 +227,25 @@ final readonly class ReviewQueue {
 		return $query;
 	}
 
+	private function addVerdictFilter( SelectQueryBuilder $query, ?Verdict $verdict ): void {
+		if ( $verdict === null ) {
+			return;
+		}
+		$subquery = $query->newSubquery()->select( '1' )->from( 'tqa_member' )
+			->join( 'tqa_request', null, 'tqr_id = tqm_request' )
+			->join( 'tqa_decision', null, 'tqd_member = tqm_id' )
+			->where( [
+				'tqm_item = tqi_id',
+				'tqm_stage' => Stage::SCREENING->value,
+				'tqr_stage' => Stage::SCREENING->value,
+				'tqr_state' => 'valid',
+				'tqr_scan = tqi_scan',
+				'tqd_verdict' => $verdict->value,
+				'tqd_reason_purged' => null,
+			] );
+		$query->andWhere( new RawSQLExpression( 'EXISTS(' . $subquery->getSQL() . ')' ) );
+	}
+
 	private function addAssessmentFilter(
 		SelectQueryBuilder $query,
 		HumanReviewFilter $assessment
@@ -239,19 +268,20 @@ final readonly class ReviewQueue {
 	 */
 	private function navigationRows(
 		IReadableDatabase $db,
-		DecisionDisposition $state,
+		?DecisionDisposition $state,
 		?string $language,
 		?string $group,
 		?string $translator,
 		HumanReviewFilter $assessment,
 		FollowUpFilter $followup,
+		?Verdict $verdict,
 		int $id,
 		bool $newer
 	): array {
 		$operator = $newer ? '>' : '<';
 		$order = $newer ? SelectQueryBuilder::SORT_ASC : SelectQueryBuilder::SORT_DESC;
 		return iterator_to_array( $this->filteredItemQuery(
-			$db, $state, $language, $group, $translator, $assessment, $followup
+			$db, $state, $language, $group, $translator, $assessment, $followup, $verdict
 		)
 			->andWhere( $db->expr( 'tqi_id', $operator, $id ) )
 			->orderBy( 'tqi_id', $order )->limit( self::NAVIGATION_WINDOW )
@@ -569,6 +599,10 @@ final readonly class ReviewQueue {
 			if ( !$screening || $screeningMember === null ) {
 				continue;
 			}
+			$disposition = DecisionDisposition::tryFrom( (string)$row->tqi_state );
+			if ( $disposition === null ) {
+				continue;
+			}
 			$candidate = ScanStore::candidateFromRow( $row );
 			if ( !$originalContext && $this->reader->recheck( $candidate ) instanceof Exclusion ) {
 				continue;
@@ -598,7 +632,7 @@ final readonly class ReviewQueue {
 			}
 			$item = new ReviewItem(
 				(int)$row->tqi_id, $pages[$candidate->edit->revisionId],
-				$candidate, $screening
+				$candidate, $screening, $disposition
 			);
 			if ( !$detail ) {
 				$items[] = $item;

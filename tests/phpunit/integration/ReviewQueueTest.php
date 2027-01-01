@@ -615,6 +615,102 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$queue->page( $viewer, DecisionDisposition::ACCEPTED );
 	}
 
+	public function testAllFindingsShowsValidatedDispositionAndCombinedVerdictFilters(): void {
+		$this->enableReviewer();
+		$this->seed( [ 'fi', 'sv', 'de', 'fr' ] );
+		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
+		$this->record( Stage::SCREENING, [ 'sv' => 'meaning' ], 'low' );
+		$this->record( Stage::SCREENING, [ 'de' => 'source' ] );
+		$this->record( Stage::SCREENING, [ 'fr' => 'ok' ], 'none', '' );
+		$viewer = $this->viewer();
+		$queue = $this->queue();
+
+		$all = $queue->page( $viewer, null, assessment: HumanReviewFilter::ALL );
+		$this->assertCount( 3, $all['items'] );
+		$dispositions = [];
+		foreach ( $all['items'] as $item ) {
+			$dispositions[$item->candidate->language] = $item->disposition;
+		}
+		$this->assertSame( DecisionDisposition::NEEDS_CONFIRMATION, $dispositions['fi'] );
+		$this->assertSame( DecisionDisposition::LOW_ISSUE, $dispositions['sv'] );
+		$this->assertSame( DecisionDisposition::SOURCE_ISSUE, $dispositions['de'] );
+		$this->assertCount( 1, $queue->page(
+			$viewer, null, language: 'sv', group: 'test',
+			assessment: HumanReviewFilter::ALL, verdict: Verdict::MEANING
+		)['items'] );
+
+		$id = array_key_first( $this->contexts['fi'] );
+		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_item' )
+			->set( [ 'tqi_state' => DecisionDisposition::CANDIDATE->value ] )
+			->where( [ 'tqi_id' => $id ] )->caller( __METHOD__ )->execute();
+		$page = $this->specialPage( [
+			'state' => 'all', 'assessment' => 'all', 'verdict' => 'all',
+		] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringNotContainsString( '<h2>Current findings</h2>', $html );
+		$this->assertStringContainsString( '<caption>Current findings</caption>', $html );
+		$this->assertStringContainsString( 'Finding type', $html );
+		foreach ( [ 'High severity', 'Low severity', 'Source issue' ] as $type ) {
+			$this->assertStringContainsString( '<td><bdi dir="auto">' . $type . '</bdi></td>', $html );
+		}
+	}
+
+	public function testVerdictFilterPrecedesPagingAndNavigationPreservesFilters(): void {
+		$this->enableReviewer();
+		$languages = array_slice( self::MANY_LANGUAGES, 0, 27 );
+		$this->seed( $languages );
+		$itemIds = array_map( array_key_first( ... ), $this->contexts );
+		asort( $itemIds, SORT_NUMERIC );
+		// Put the only meaning finding just beyond the first unfiltered page.
+		[ $oldestLanguage, $meaningLanguage ] = array_keys( $itemIds );
+		foreach ( $languages as $code ) {
+			$this->record( Stage::SCREENING, [ $code => $code === $meaningLanguage ? 'meaning' : 'syntax' ] );
+		}
+		$viewer = $this->viewer();
+		$queue = $this->queue();
+		$meaning = $queue->page(
+			$viewer, null, assessment: HumanReviewFilter::ALL, verdict: Verdict::MEANING
+		);
+		$this->assertCount( 1, $meaning['items'] );
+		$this->assertSame( $meaningLanguage, $meaning['items'][0]->candidate->language );
+		$this->assertNull( $meaning['next'] );
+
+		$syntax = $queue->page(
+			$viewer, null, group: 'test', assessment: HumanReviewFilter::ALL, verdict: Verdict::SYNTAX
+		);
+		$this->assertCount( 25, $syntax['items'] );
+		$this->assertNotNull( $syntax['next'] );
+		$current = $syntax['items'][24];
+		$navigation = $queue->navigation(
+			$viewer, $current->id, null, group: 'test',
+			assessment: HumanReviewFilter::ALL, verdict: Verdict::SYNTAX
+		);
+		$this->assertSame( $syntax['items'][23]->id, $navigation['previous'] );
+		$this->assertSame( $itemIds[$oldestLanguage], $navigation['next'] );
+
+		$filters = [ 'state' => 'all', 'verdict' => 'syntax', 'assessment' => 'all', 'group' => 'test' ];
+		$page = $this->specialPage( $filters );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertSame( 1, preg_match( '/href="([^"]*)"[^>]*>Older results<\/a>/', $html, $match ) );
+		$this->assertStringContainsString( 'verdict=syntax', $match[1] );
+		$this->assertStringContainsString( 'before=' . $syntax['next'], $match[1] );
+
+		$page = $this->specialPage( $filters + [
+			'before' => (string)$syntax['next'], 'item' => (string)$current->id,
+		] );
+		$page->execute( null );
+		$html = $page->getOutput()->getHTML();
+		$this->assertStringContainsString( 'state=all', $html );
+		$this->assertStringContainsString( 'verdict=syntax', $html );
+		$this->assertStringContainsString( 'assessment=all', $html );
+		$this->assertStringContainsString( 'group=test', $html );
+		$this->assertStringContainsString( 'before=' . $syntax['next'], $html );
+		$this->assertStringContainsString( 'rel="prev"', $html );
+		$this->assertStringContainsString( 'rel="next"', $html );
+	}
+
 	public function testLegacyCandidateUsesScreeningEvidence(): void {
 		$this->seed( [ 'fi' ] );
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
@@ -1060,6 +1156,9 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		foreach ( [
 			[ 'state' => 'accepted' ],
 			[ 'state' => [ 'candidate' ] ],
+			[ 'verdict' => 'ok' ],
+			[ 'verdict' => 'unknown' ],
+			[ 'verdict' => [ 'syntax' ] ],
 			[ 'language' => [ 'fi' ] ],
 			[ 'language' => str_repeat( 'x', 21 ) ],
 			[ 'group' => [ 'test' ] ],

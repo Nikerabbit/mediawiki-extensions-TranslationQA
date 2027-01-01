@@ -39,9 +39,11 @@ when the verdict is unchanged. Existing assessment-only calls remain valid.
 Call `ReviewQueue::page()` with the current authority on each request. By
 default it lists high-severity screening findings awaiting human review. The
 legacy `candidate` state and stored confirmation rows remain readable for old
-URLs and data, but confirmation is not scheduled or required. Separate views
-cover source issues and low-severity findings. Each row represents one
-translation revision. Filters match exact target language codes and group IDs.
+URLs and data, but confirmation is not scheduled or required. The All findings
+view includes all reviewable dispositions. Filter by the stored screening
+verdict before applying the page limit, and use the same filters for finding
+navigation. Each row represents one translation revision. Filters match exact
+target language codes and group IDs.
 A page inspects at most 25 items in descending admission order. Use the
 returned `next` cursor even on an empty page because visibility and freshness
 checks can hide every row in a slice.

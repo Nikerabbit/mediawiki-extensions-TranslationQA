@@ -3,6 +3,7 @@
 namespace MediaWiki\Extension\TranslationQA\Review;
 
 use MediaWiki\Extension\TranslationQA\Domain\Candidate;
+use MediaWiki\Extension\TranslationQA\Evaluation\DecisionDisposition;
 use MediaWiki\Extension\TranslationQA\Evaluation\Verdict;
 use MediaWiki\Page\PageIdentity;
 
@@ -13,6 +14,7 @@ final readonly class ReviewItem {
 		public PageIdentity $page,
 		public Candidate $candidate,
 		public Verdict $screening,
+		public DecisionDisposition $disposition = DecisionDisposition::NEEDS_CONFIRMATION,
 	) {
 	}
 }
