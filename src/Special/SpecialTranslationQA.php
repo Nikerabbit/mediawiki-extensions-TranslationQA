@@ -17,6 +17,7 @@ use MediaWiki\Extension\TranslationQA\Review\ReviewQueue;
 use MediaWiki\Extension\TranslationQA\Review\ReviewStage;
 use MediaWiki\Extension\TranslationQA\Storage\ActionStore;
 use MediaWiki\Html\Html;
+use MediaWiki\MediaWikiServices;
 use MediaWiki\Page\PageIdentity;
 use MediaWiki\SpecialPage\SpecialPage;
 use MediaWiki\Title\Title;
@@ -461,15 +462,15 @@ final class SpecialTranslationQA extends SpecialPage {
 		$html .= Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-navigation' ],
 			$this->navigation( $filters, $detail )
 		);
-		$metadata = $this->metadataItem( 'translationqa-detail-page', $title->getPrefixedText() );
-		$metadata .= $this->metadataItem( 'translationqa-detail-language', $item->candidate->language );
-		$metadata .= $this->metadataItem( 'translationqa-detail-author',
+		$metadata = $this->metadataItem( 'translationqa-detail-author',
 			$detail->author?->getName() ?? $this->msg( 'translationqa-author-unavailable' )->text() );
 		$metadata .= $this->metadataItem( 'translationqa-detail-time', $this->getLanguage()->userTimeAndDate(
 			wfTimestamp( TS_MW, $item->candidate->edit->timestamp ), $this->getUser()
 		) );
 		$metadata .= $this->metadataItem( 'translationqa-detail-group', $item->candidate->groupId );
 		$header =
+			Html::rawElement( 'h2', [ 'class' => 'mw-translationqa-finding-title' ],
+				Html::element( 'bdi', [ 'dir' => 'auto' ], $title->getPrefixedText() ) ) .
 			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-metadata' ], $metadata ) .
 			Html::element( 'a', [ 'href' => $title->getLocalURL( [ 'action' => 'edit' ] ) ],
 				$this->msg( 'translationqa-link-edit' )->text() );
@@ -486,10 +487,9 @@ final class SpecialTranslationQA extends SpecialPage {
 				'data-backtranslation-button' => '1',
 			], $this->msg( 'translationqa-back-translate' )->text() );
 		}
-		$translation = Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-translation' ], $translation );
+		$source = $this->textSection( 'translationqa-source', $fields['source'], $fields['sourceLanguage'] );
 		$html .= Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-comparison' ],
-			$translation .
-			$this->textSection( 'translationqa-source', $fields['source'], $fields['sourceLanguage'], 'h2' )
+			Html::rawElement( 'div', [], $translation ) . Html::rawElement( 'div', [], $source )
 		);
 		if ( isset( $fields['documentation'] ) ) {
 			$html .= $this->documentationSection( $fields['documentation'], $detail->documentationPage );
@@ -654,15 +654,20 @@ final class SpecialTranslationQA extends SpecialPage {
 		);
 	}
 
-	private function textSection(
-		string $label, string $text, ?string $language = null, ?string $heading = 'h2'
-	): string {
+	private function textSection( ?string $label, string $text, ?string $language = null ): string {
 		$attributes = [ 'dir' => 'auto' ];
+		$languageLabel = '';
 		if ( $language !== null ) {
 			$attributes['lang'] = $language;
+			$name = MediaWikiServices::getInstance()->getLanguageNameUtils()->getLanguageName(
+				$language, $this->getLanguage()->getCode()
+			);
+			$languageLabel = ' ' . Html::element( 'bdi', [
+				'class' => 'mw-translationqa-detail-language', 'dir' => 'auto',
+			], $name === '' ? $language : $this->msg( 'translationqa-language-name-and-code', $name, $language )->text() );
 		}
 		return Html::rawElement( 'section', [ 'class' => 'mw-translationqa-detail-text-section' ],
-			( $heading === null ? '' : Html::element( $heading, [], $this->msg( $label )->text() ) ) .
+			( $label === null ? '' : Html::rawElement( 'h2', [], $this->msg( $label )->escaped() . $languageLabel ) ) .
 			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-text' ],
 				Html::element( 'bdi', $attributes, $text ) )
 		);
@@ -675,7 +680,7 @@ final class SpecialTranslationQA extends SpecialPage {
 				'href' => Title::newFromPageIdentity( $page )->getLocalURL( [ 'action' => 'edit' ] ),
 			], $this->msg( 'translationqa-documentation-edit' )->text() );
 		}
-		$content = $this->textSection( 'translationqa-documentation', $documentation, heading: null );
+		$content = $this->textSection( null, $documentation );
 		if ( mb_strlen( $documentation ) > 320 ) {
 			$content = Html::rawElement( 'details', [],
 				Html::element( 'summary', [], $this->msg( 'translationqa-documentation-text' )->text() ) . $content
@@ -687,27 +692,25 @@ final class SpecialTranslationQA extends SpecialPage {
 	}
 
 	private function stageSection( ReviewStage $stage, bool $unverified ): string {
-		$summary = [
-			$this->msg( 'translationqa-verdict-' . $stage->verdict->value )->escaped(),
-			$this->metadataItem(
+		$tag = [ 'class' => 'mw-translationqa-detail-tag' ];
+		$summary =
+			Html::element( 'span', $tag, $this->msg( 'translationqa-verdict-' . $stage->verdict->value )->text() ) .
+			Html::rawElement( 'span', $tag, $this->metadataItem(
 				'translationqa-severity', $this->msg( 'translationqa-severity-' . $stage->severity->value )->text()
-			),
-			Html::element( 'bdi', [], $stage->model ),
-		];
-		if ( $unverified ) {
-			$summary[] = $this->msg( 'translationqa-unverified' )->escaped();
-		}
+			) ) .
+			Html::element( 'span', [],
+				$this->msg( $unverified ? 'translationqa-unverified' : 'translationqa-assessment-reviewed' )->text() );
 		$reason = $stage->reason !== null && $stage->reason !== ''
 			? Html::element( 'p', [ 'lang' => 'en', 'dir' => 'ltr' ], $stage->reason )
 			: Html::element( 'p', [], $this->msg( 'translationqa-explanation-unavailable' )->text() );
-		$heading = 'translationqa-ai-reason';
-		$content = Html::element( 'h2', [], $this->msg( $heading )->text() ) .
-			$reason .
-			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-decision-summary' ],
-				implode( ' · ', $summary ) );
 		return Html::rawElement( 'section', [
 			'class' => 'mw-translationqa-detail-decision mw-translationqa-detail-screening',
-		], $content );
+			'aria-label' => $this->msg( 'translationqa-ai-reason' )->text(),
+		], $reason .
+			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-decision-summary' ], $summary ) .
+			Html::rawElement( 'div', [ 'class' => 'mw-translationqa-detail-model' ],
+				$this->metadataItem( 'translationqa-model', $stage->model ) )
+		);
 	}
 
 	private function newestLink( array $query ): string {
@@ -733,21 +736,23 @@ final class SpecialTranslationQA extends SpecialPage {
 			return $back;
 		}
 		$query = $this->filterQuery( $filters );
-		$links = [ $back ];
+		$links = '';
 		foreach ( [ 'previous' => 'prev', 'next' => 'next' ] as $direction => $rel ) {
 			if ( $navigation[$direction] === null ) {
 				continue;
 			}
-			$links[] = Html::element( 'a', [
+			$links .= Html::element( 'a', [
 				'href' => $this->getPageTitle()->getLocalURL( $query + [ 'item' => $navigation[$direction] ] ),
 				'rel' => $rel,
 			], $this->msg( 'translationqa-navigation-' . $direction )->text() );
 		}
+		$html = $back . Html::rawElement( 'span', [ 'class' => 'mw-translationqa-detail-adjacent' ], $links );
 		if ( $navigation['limited'] ) {
-			$links[] = Html::element(
-				'span', [], $this->msg( 'translationqa-navigation-limited' )->text()
+			$html .= Html::element(
+				'span', [ 'class' => 'mw-translationqa-detail-navigation-note' ],
+				$this->msg( 'translationqa-navigation-limited' )->text()
 			);
 		}
-		return implode( ' | ', $links );
+		return $html;
 	}
 }

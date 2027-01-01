@@ -1547,7 +1547,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$html = $page->getOutput()->getHTML();
 		foreach ( [
 			'Message/fi', 'Original', 'Synthetic fi', 'Synthetic documentation', 'Screening reason',
-			'Not yet human-reviewed', 'fixture', 'Syntax', 'High', 'AI reason',
+			'Not yet human-reviewed', 'fixture', 'Syntax', 'High',
 			'Recent history', 'Back to results',
 			'state=needs-confirmation', 'language=fi', 'group=test', 'before=' . ( $id + 1 ),
 			'translator=', $author,
@@ -1560,7 +1560,6 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertContains( 'ext.translationQA.admin', $page->getOutput()->getModules() );
 		$this->assertStringContainsString( 'data-revision-id="' . $this->edits['fi']->getId() . '"', $html );
 		$this->assertStringContainsString( 'data-parent-id="' . $this->edits['fi']->getParentId() . '"', $html );
-		$this->assertStringContainsString( '<h2>AI reason</h2>', $html );
 		$this->assertStringContainsString( '<h2>Documentation provided to the model</h2>', $html );
 		$this->assertStringContainsString( Html::element( 'a', [
 			'href' => Title::newFromText( 'Message/qqq' )->getLocalURL( [ 'action' => 'edit' ] ),
