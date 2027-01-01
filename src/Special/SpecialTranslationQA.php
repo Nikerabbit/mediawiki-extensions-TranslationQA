@@ -182,8 +182,11 @@ final class SpecialTranslationQA extends SpecialPage {
 		$html .= $this->renderSummary();
 		$html .= $this->filterForm( $filters );
 		if ( $result['items'] ) {
-			$html .= Html::rawElement(
-				'div', [ 'class' => 'mw-translationqa-results' ], $this->table( $filters, $result['items'] )
+			$html .= Html::element( 'h2', [], $this->msg( 'translationqa-table-caption' )->text() );
+			$html .= Html::rawElement( 'div', [ 'class' => 'mw-translationqa-results cdx-table' ],
+				Html::rawElement(
+					'div', [ 'class' => 'cdx-table__table-wrapper' ], $this->table( $filters, $result['items'] )
+				)
 			);
 		} else {
 			$key = $result['next'] === null ? 'translationqa-empty' : 'translationqa-empty-more';
@@ -339,15 +342,20 @@ final class SpecialTranslationQA extends SpecialPage {
 	 */
 	private function table( array $filters, array $items ): string {
 		$head = '';
-		foreach ( [ 'page', 'language', 'group', 'time', 'screening', 'detail' ] as $column ) {
+		foreach ( [ 'message', 'language', 'group', 'time', 'screening' ] as $column ) {
 			$head .= Html::element(
 				'th', [ 'scope' => 'col' ], $this->msg( 'translationqa-column-' . $column )->text()
 			);
 		}
 		$rows = '';
 		foreach ( $items as $item ) {
+			$title = Title::newFromPageIdentity( $item->page );
+			$query = $this->filterQuery( $filters ) + [ 'item' => $item->id ];
+			$messageLink = Html::element(
+				'a', [ 'href' => $this->getPageTitle()->getLocalURL( $query ) ], $title->getPrefixedText()
+			);
 			$cells = Html::rawElement( 'td', [], Html::rawElement(
-				'bdi', [ 'dir' => 'auto' ], $this->getLinkRenderer()->makeKnownLink( $item->page )
+				'bdi', [ 'dir' => 'auto' ], $messageLink
 			) );
 			$values = [
 				$item->candidate->language,
@@ -360,14 +368,10 @@ final class SpecialTranslationQA extends SpecialPage {
 			foreach ( $values as $value ) {
 				$cells .= Html::rawElement( 'td', [], Html::element( 'bdi', [ 'dir' => 'auto' ], $value ) );
 			}
-			$query = $this->filterQuery( $filters ) + [ 'item' => $item->id ];
-			$cells .= Html::rawElement( 'td', [], Html::element( 'a', [
-				'href' => $this->getPageTitle()->getLocalURL( $query ),
-			], $this->msg( 'translationqa-view-finding' )->text() ) );
 			$rows .= Html::rawElement( 'tr', [], $cells );
 		}
 		return Html::rawElement(
-			'table', [ 'class' => 'wikitable' ],
+			'table', [ 'class' => 'cdx-table__table' ],
 			Html::element( 'caption', [], $this->msg( 'translationqa-table-caption' )->text() ) .
 			Html::rawElement( 'thead', [], Html::rawElement( 'tr', [], $head ) ) .
 			Html::rawElement( 'tbody', [], $rows )

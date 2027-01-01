@@ -42,7 +42,7 @@ legacy `candidate` state and stored confirmation rows remain readable for old
 URLs and data, but confirmation is not scheduled or required. Separate views
 cover source issues and low-severity findings. Each row represents one
 translation revision. Filters match exact target language codes and group IDs.
-A page inspects at most ten items in descending admission order. Use the
+A page inspects at most 25 items in descending admission order. Use the
 returned `next` cursor even on an empty page because visibility and freshness
 checks can hide every row in a slice.
 

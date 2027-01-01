@@ -27,7 +27,8 @@
 			"codexStyleOnly": true,
 			"codexComponents": [
 				"CdxButton",
-				"CdxTextInput"
+				"CdxTextInput",
+				"CdxTable"
 			],
 			"styles": "resources/review.css"
 		},

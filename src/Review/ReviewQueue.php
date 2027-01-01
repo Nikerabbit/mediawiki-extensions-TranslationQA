@@ -43,7 +43,7 @@ final readonly class ReviewQueue {
 		DecisionDisposition::SOURCE_ISSUE,
 		DecisionDisposition::LOW_ISSUE,
 	];
-	private const PAGE_SIZE = 10;
+	private const PAGE_SIZE = 25;
 	private const NAVIGATION_WINDOW = 10;
 	private const SUMMARY_COUNT_LIMIT = 1000;
 	public bool $live;

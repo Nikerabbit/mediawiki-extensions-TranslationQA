@@ -54,22 +54,8 @@
 	padding-inline: 0.5em;
 }
 
-.mw-translationqa-results {
-	overflow-x: auto;
-}
-
-.mw-translationqa-results .wikitable {
-	width: 100%;
-	margin-top: 0;
-}
-
 .mw-translationqa-results td {
 	overflow-wrap: anywhere;
-	padding: 0.5em;
-}
-
-.mw-translationqa-results td strong {
-	display: block;
 }
 
 .mw-translationqa-detail .mw-translationqa-text {

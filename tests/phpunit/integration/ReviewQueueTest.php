@@ -57,6 +57,11 @@ use Wikimedia\Timestamp\ConvertibleTimestamp;
  */
 class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 	private const NOW = 1767225600;
+	private const MANY_LANGUAGES = [
+		'fi', 'sv', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'nl', 'et', 'lv', 'ro', 'uk',
+		'cs', 'da', 'el', 'hu', 'ja', 'ko', 'ar', 'he', 'id', 'ms', 'no', 'ru', 'tr', 'zh',
+		'fa', 'vi',
+	];
 	private int $scan;
 	private array $contexts = [];
 	private array $edits = [];
@@ -689,7 +694,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 	}
 
 	public function testHumanAssessmentPagingAndNavigationUseFilteredRows(): void {
-		$languages = [ 'fi', 'sv', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'nl', 'et', 'lv' ];
+		$languages = array_slice( self::MANY_LANGUAGES, 0, 26 );
 		$this->seed( $languages );
 		foreach ( $languages as $code ) {
 			$this->record( Stage::SCREENING, [ $code => 'syntax' ] );
@@ -697,7 +702,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$queue = $this->queue();
 		$viewer = $this->viewer();
 		$all = $queue->page( $viewer, assessment: HumanReviewFilter::ALL );
-		$this->assertCount( 10, $all['items'] );
+		$this->assertCount( 25, $all['items'] );
 		$this->assertNotNull( $all['next'] );
 		$last = $queue->page(
 			$viewer, before: $all['next'], assessment: HumanReviewFilter::ALL
@@ -707,7 +712,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$current = $all['items'][0];
 		$this->assertTrue( $queue->assess( $viewer, $current->id, HumanReviewVerdict::CORRECT ) );
 		$unreviewed = $queue->page( $viewer );
-		$this->assertCount( 10, $unreviewed['items'] );
+		$this->assertCount( 25, $unreviewed['items'] );
 		$this->assertNull( $unreviewed['next'] );
 		$this->assertCount(
 			1,
@@ -800,14 +805,15 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 	}
 
 	public function testPaginationSkipsStaleRowsWithoutLosingCursor(): void {
-		$languages = [ 'fi', 'sv', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'nl', 'et', 'lv' ];
+		$languages = array_slice( self::MANY_LANGUAGES, 0, 26 );
 		$this->seed( $languages );
 		foreach ( $languages as $code ) {
 			$this->record( Stage::SCREENING, [ $code => 'syntax' ] );
 		}
 		$this->editPage( 'Message/lv', 'Updated' );
 		$first = $this->queue()->page( $this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION );
-		$this->assertCount( 9, $first['items'] );
+		$this->assertCount( 24, $first['items'] );
+		$this->assertNotNull( $first['next'] );
 		$last = $this->queue()->page(
 			$this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION, before: $first['next']
 		);
@@ -818,7 +824,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 
 	public function testFindingNavigationUsesFilteredIDOrderAcrossPages(): void {
 		$this->enableReviewer();
-		$languages = [ 'fi', 'sv', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'nl', 'et', 'lv', 'ro' ];
+		$languages = self::MANY_LANGUAGES;
 		$this->seed( $languages );
 		foreach ( $languages as $code ) {
 			$this->record( Stage::SCREENING, [ $code => 'syntax' ] );
@@ -833,17 +839,17 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$first = $this->queue()->page(
 			$viewer, $filters['state'], group: $filters['group'], translator: $filters['translator']
 		);
-		$this->assertCount( 10, $first['items'] );
+		$this->assertCount( 25, $first['items'] );
 		$second = $this->queue()->page(
 			$viewer, $filters['state'], before: $first['next'], group: 'test'
 		);
-		$this->assertCount( 2, $second['items'] );
-		$current = $first['items'][9];
+		$this->assertCount( 4, $second['items'] );
+		$current = $first['items'][24];
 		$navigation = $this->queue()->navigation(
 			$viewer, $current->id, DecisionDisposition::NEEDS_CONFIRMATION,
 			group: 'test', translator: str_replace( ' ', '_', $author )
 		);
-		$this->assertSame( $first['items'][8]->id, $navigation['previous'] );
+		$this->assertSame( $first['items'][23]->id, $navigation['previous'] );
 		$this->assertSame( $second['items'][0]->id, $navigation['next'] );
 
 		$page = $this->specialPage( [
@@ -864,13 +870,13 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 	}
 
 	public function testFindingNavigationSkipsStaleAndHiddenRowsAndDeniesReviewers(): void {
-		$languages = [ 'fi', 'sv', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'nl', 'et', 'lv', 'ro', 'uk' ];
+		$languages = self::MANY_LANGUAGES;
 		$this->seed( $languages );
 		foreach ( $languages as $code ) {
 			$this->record( Stage::SCREENING, [ $code => 'syntax' ] );
 		}
 		$first = $this->queue()->page( $this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION );
-		$current = $first['items'][9];
+		$current = $first['items'][24];
 		$second = $this->queue()->page(
 			$this->viewer(), DecisionDisposition::NEEDS_CONFIRMATION, before: $first['next']
 		);
@@ -1128,7 +1134,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 
 	public function testSpecialPageEmptySliceWithOlderResults(): void {
 		$this->enableReviewer();
-		$languages = [ 'fi', 'sv', 'de', 'fr', 'es', 'it', 'pt', 'pl', 'nl', 'et', 'lv' ];
+		$languages = array_slice( self::MANY_LANGUAGES, 0, 26 );
 		$this->seed( $languages );
 		foreach ( $languages as $code ) {
 			$this->record( Stage::SCREENING, [ $code => 'syntax' ] );
@@ -1417,9 +1423,20 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$page = $this->specialPage( $filters );
 		$page->execute( null );
 		$html = $page->getOutput()->getHTML();
-		$this->assertStringContainsString( 'View finding', $html );
-		$this->assertStringContainsString( 'item=' . $id, $html );
-		$this->assertStringContainsString( 'before=' . ( $id + 1 ), $html );
+		$this->assertSame(
+			1,
+			preg_match(
+				'/<bdi dir="auto"><a href="([^"]*)"[^>]*>Message\/fi<\/a><\/bdi>/',
+				$html,
+				$match
+			)
+		);
+		$this->assertStringContainsString( 'item=' . $id, $match[1] );
+		$this->assertStringContainsString( 'before=' . ( $id + 1 ), $match[1] );
+		$this->assertStringContainsString( 'language=fi', $match[1] );
+		$this->assertStringContainsString( 'group=test', $match[1] );
+		$this->assertStringContainsString( 'translator=', $match[1] );
+		$this->assertStringNotContainsString( 'View finding', $html );
 		$this->assertStringNotContainsString( 'Screening reason', $html );
 
 		$page = $this->specialPage( $filters + [ 'item' => (string)$id ] );
