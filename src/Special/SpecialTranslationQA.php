@@ -182,7 +182,6 @@ final class SpecialTranslationQA extends SpecialPage {
 		$html .= $this->renderSummary();
 		$html .= $this->filterForm( $filters );
 		if ( $result['items'] ) {
-			$html .= Html::element( 'h2', [], $this->msg( 'translationqa-table-caption' )->text() );
 			$html .= Html::rawElement( 'div', [ 'class' => 'mw-translationqa-results cdx-table' ],
 				Html::rawElement(
 					'div', [ 'class' => 'cdx-table__table-wrapper' ], $this->table( $filters, $result['items'] )
