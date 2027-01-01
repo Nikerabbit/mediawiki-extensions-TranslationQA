@@ -70,6 +70,8 @@
 	"translationqa-source": "Heading for the source text sent to the model.",
 	"translationqa-translation": "Heading for the translation text sent to the model.",
 	"translationqa-documentation": "Heading for documentation text sent to the model.",
+	"translationqa-documentation-edit": "Link to edit the wiki page whose documentation was provided to the model.",
+	"translationqa-documentation-text": "Disclosure label for long documentation text provided to the model.",
 	"translationqa-translator-ai-label": "Localized label for the nonblocking AI finding notice shown to an authorized translator.",
 	"translationqa-translator-issue": "Nonblocking editor notice. $1 is a localized issue category and $2 is the plain-text explanation.",
 	"translationqa-translator-category-meaning": "Localized category for a possible meaning error in a translation.",

@@ -168,6 +168,21 @@
 	margin-block: 1em;
 }
 
+.mw-translationqa-detail-documentation header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0.25em 1em;
+	margin-block-end: 0.35em;
+}
+
+.mw-translationqa-detail-documentation h2 {
+	border: 0;
+	font-size: 1.1em;
+	margin: 0;
+	padding: 0;
+}
+
 .mw-translationqa-detail-documentation summary {
 	cursor: pointer;
 	font-weight: bold;

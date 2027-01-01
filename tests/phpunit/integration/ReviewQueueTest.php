@@ -30,6 +30,7 @@ use MediaWiki\Extension\TranslationQA\Storage\RequestStore;
 use MediaWiki\Extension\TranslationQA\Storage\ScanReport;
 use MediaWiki\Extension\TranslationQA\Storage\ScanStore;
 use MediaWiki\HookContainer\HookContainer;
+use MediaWiki\Html\Html;
 use MediaWiki\Http\HttpRequestFactory;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Notification\AgentAware;
@@ -39,6 +40,7 @@ use MediaWiki\Permissions\Authority;
 use MediaWiki\Request\FauxRequest;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\SpecialPage\SpecialPage;
+use MediaWiki\Title\Title;
 use MediaWiki\User\User;
 use MediaWiki\User\UserIdentity;
 use MediaWikiIntegrationTestCase;
@@ -1559,6 +1561,10 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertStringContainsString( 'data-revision-id="' . $this->edits['fi']->getId() . '"', $html );
 		$this->assertStringContainsString( 'data-parent-id="' . $this->edits['fi']->getParentId() . '"', $html );
 		$this->assertStringContainsString( '<h2>AI reason</h2>', $html );
+		$this->assertStringContainsString( '<h2>Documentation provided to the model</h2>', $html );
+		$this->assertStringContainsString( Html::element( 'a', [
+			'href' => Title::newFromText( 'Message/qqq' )->getLocalURL( [ 'action' => 'edit' ] ),
+		], 'Edit documentation' ), $html );
 		$this->assertStringNotContainsString( '<h2>Confirmation</h2>', $html );
 		$this->assertStringContainsString( 'lang="fi"', $html );
 		$this->assertStringContainsString( 'dir="auto"', $html );
@@ -1598,6 +1604,7 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 		$this->assertStringNotContainsString( '<script>', $html );
 		$this->assertStringNotContainsString( '<img src=x>', $html );
 		$this->assertStringNotContainsString( 'Documentation provided to the model', $html );
+		$this->assertStringNotContainsString( 'Edit documentation', $html );
 		$this->assertStringNotContainsString( 'Compare with previous revision', $html );
 
 		$this->getDb()->newUpdateQueryBuilder()->update( 'tqa_decision' )
@@ -1682,18 +1689,22 @@ class ReviewQueueTest extends MediaWikiIntegrationTestCase {
 
 	public function testDetailUsesExpandedDocumentationAndChecksItsDependencies(): void {
 		$this->enableReviewer();
-		$template = $this->editPage( 'Template:Review fixture', 'Synthetic instruction' )->getNewRevision();
+		$instruction = trim( str_repeat( 'Synthetic instruction. ', 16 ) );
+		$template = $this->editPage( 'Template:Review fixture', $instruction )->getNewRevision();
 		$this->seed( [ 'fi' ], options: [ 'documentation' => 'Before {{Review fixture}} after' ] );
 		$this->record( Stage::SCREENING, [ 'fi' => 'syntax' ] );
 		$id = array_key_first( $this->contexts['fi'] );
 		$detail = $this->queue()->detail( $this->viewer(), $id );
 		$this->assertNotNull( $detail );
-		$this->assertSame( 'Before Synthetic instruction after', $detail->context->input->fields()['documentation'] );
+		$this->assertSame( "Before $instruction after", $detail->context->input->fields()['documentation'] );
 		$this->assertContains( $template->getId(), $detail->context->revisionIds );
 		$page = $this->specialPage( [ 'item' => (string)$id ] );
 		$page->execute( null );
 		$html = $page->getOutput()->getHTML();
-		$this->assertStringContainsString( 'Before Synthetic instruction after', $html );
+		$this->assertStringContainsString( "Before $instruction after", $html );
+		$this->assertStringContainsString(
+			'>Edit documentation</a></header><details><summary>Documentation text</summary>', $html
+		);
 		$this->assertStringNotContainsString( '{{Review fixture}}', $html );
 		$this->assertNull( $this->queue()->detail( $this->viewer( $template->getPageId() ), $id ) );
 	}

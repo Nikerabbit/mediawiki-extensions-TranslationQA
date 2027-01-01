@@ -651,7 +651,8 @@ final readonly class ReviewQueue {
 				$revision->getUser( RevisionRecord::FOR_PUBLIC ),
 				$revision->getParentId() ?: null,
 				$humanReview,
-				$screeningMember->tqh_timestamp ?? null
+				$screeningMember->tqh_timestamp ?? null,
+				$current->documentationRevisionId === null ? null : $pages[$current->documentationRevisionId]
 			);
 		}
 

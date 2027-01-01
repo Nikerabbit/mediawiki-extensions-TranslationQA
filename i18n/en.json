@@ -70,6 +70,8 @@
 	"translationqa-source": "Source",
 	"translationqa-translation": "Translation",
 	"translationqa-documentation": "Documentation provided to the model",
+	"translationqa-documentation-edit": "Edit documentation",
+	"translationqa-documentation-text": "Documentation text",
 	"translationqa-translator-ai-label": "AI check",
 	"translationqa-translator-issue": "$1 — $2",
 	"translationqa-translator-category-meaning": "Possible meaning error.",

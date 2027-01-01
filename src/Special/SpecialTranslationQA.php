@@ -17,6 +17,7 @@ use MediaWiki\Extension\TranslationQA\Review\ReviewQueue;
 use MediaWiki\Extension\TranslationQA\Review\ReviewStage;
 use MediaWiki\Extension\TranslationQA\Storage\ActionStore;
 use MediaWiki\Html\Html;
+use MediaWiki\Page\PageIdentity;
 use MediaWiki\SpecialPage\SpecialPage;
 use MediaWiki\Title\Title;
 use Throwable;
@@ -491,7 +492,7 @@ final class SpecialTranslationQA extends SpecialPage {
 			$this->textSection( 'translationqa-source', $fields['source'], $fields['sourceLanguage'], 'h2' )
 		);
 		if ( isset( $fields['documentation'] ) ) {
-			$html .= $this->documentationSection( $fields['documentation'] );
+			$html .= $this->documentationSection( $fields['documentation'], $detail->documentationPage );
 		}
 		if ( $historical ) {
 			$html .= Html::element( 'p', [], $this->msg( 'translationqa-followup-history' )->text() );
@@ -667,14 +668,21 @@ final class SpecialTranslationQA extends SpecialPage {
 		);
 	}
 
-	private function documentationSection( string $documentation ): string {
-		$content = $this->textSection( 'translationqa-documentation', $documentation, heading: 'h2' );
-		if ( mb_strlen( $documentation ) <= 320 ) {
-			return $content;
+	private function documentationSection( string $documentation, ?PageIdentity $page ): string {
+		$heading = Html::element( 'h2', [], $this->msg( 'translationqa-documentation' )->text() );
+		if ( $page !== null ) {
+			$heading .= Html::element( 'a', [
+				'href' => Title::newFromPageIdentity( $page )->getLocalURL( [ 'action' => 'edit' ] ),
+			], $this->msg( 'translationqa-documentation-edit' )->text() );
 		}
-		return Html::rawElement( 'details', [ 'class' => 'mw-translationqa-detail-documentation' ],
-			Html::element( 'summary', [], $this->msg( 'translationqa-documentation' )->text() ) .
-			$this->textSection( 'translationqa-documentation', $documentation, heading: null )
+		$content = $this->textSection( 'translationqa-documentation', $documentation, heading: null );
+		if ( mb_strlen( $documentation ) > 320 ) {
+			$content = Html::rawElement( 'details', [],
+				Html::element( 'summary', [], $this->msg( 'translationqa-documentation-text' )->text() ) . $content
+			);
+		}
+		return Html::rawElement( 'section', [ 'class' => 'mw-translationqa-detail-documentation' ],
+			Html::rawElement( 'header', [], $heading ) . $content
 		);
 	}
 
