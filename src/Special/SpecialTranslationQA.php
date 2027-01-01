@@ -664,7 +664,8 @@ final class SpecialTranslationQA extends SpecialPage {
 			);
 			$languageLabel = ' ' . Html::element( 'bdi', [
 				'class' => 'mw-translationqa-detail-language', 'dir' => 'auto',
-			], $name === '' ? $language : $this->msg( 'translationqa-language-name-and-code', $name, $language )->text() );
+			], $name === '' ? $language :
+				$this->msg( 'translationqa-language-name-and-code', $name, $language )->text() );
 		}
 		return Html::rawElement( 'section', [ 'class' => 'mw-translationqa-detail-text-section' ],
 			( $label === null ? '' : Html::rawElement( 'h2', [], $this->msg( $label )->escaped() . $languageLabel ) ) .
